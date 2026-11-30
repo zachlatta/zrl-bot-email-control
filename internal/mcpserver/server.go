@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,8 +42,28 @@ type ThreadIDInput struct {
 }
 
 type GetMessageInput struct {
-	MessageID string `json:"message_id" jsonschema:"Gmail message ID."`
+	MessageID string `json:"message_id,omitempty" jsonschema:"Gmail message ID."`
+	ID        string `json:"id,omitempty" jsonschema:"Alias of message_id."`
 	mailbox.GetOptions
+}
+
+// messageID resolves the id alias. Both may be given only if they agree.
+func (input GetMessageInput) messageID() (string, error) {
+	switch {
+	case input.ID == "":
+		if strings.TrimSpace(input.MessageID) == "" {
+			return "", errors.New("message_id is required")
+		}
+		return input.MessageID, nil
+	case input.MessageID == "":
+		return input.ID, nil
+	}
+	id, idErr := mailbox.CleanID("id", input.ID)
+	messageID, messageErr := mailbox.CleanID("message_id", input.MessageID)
+	if idErr == nil && messageErr == nil && id != messageID {
+		return "", fmt.Errorf("id and message_id name different messages (%q, %q); pass only message_id", input.ID, input.MessageID)
+	}
+	return input.MessageID, nil
 }
 
 type GetThreadInput struct {
@@ -103,7 +124,8 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 		Instructions: fmt.Sprintf("Full control of the Gmail mailbox %s: search, read, download attachments, label, archive, trash, delete, filter, draft, send, reply and forward. "+
 			"Outgoing mail is hard-limited by the server: every To, Cc and Bcc address must be one of: %s. "+
 			"Anything else is rejected before it reaches Gmail; do not try to work around it. "+
-			"Message and thread IDs come from search_messages / search_threads. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
+			"Message and thread IDs come from search_messages / search_threads: pass them bare (a leading \"message:\" or \"thread:\" is ignored; warehouse \"account|id\" forms are refused). "+
+			"A send result may carry warnings: they are advisory and the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
 			service.Address(), allowed),
 	})
 	closed := false
@@ -120,7 +142,11 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 		service.SearchThreads)
 	add(server, "get_message", "Read one message: headers, decoded text (and optionally HTML) body, and attachment list.", readOnly,
 		func(ctx context.Context, input GetMessageInput) (mailbox.MessageDetail, error) {
-			return service.GetMessage(ctx, input.MessageID, input.GetOptions)
+			id, err := input.messageID()
+			if err != nil {
+				return mailbox.MessageDetail{}, err
+			}
+			return service.GetMessage(ctx, id, input.GetOptions)
 		})
 	add(server, "get_thread", "Read every message in a conversation, oldest first. Each reply's quoted copy of earlier messages is cut from its text (quoted_trimmed is set); pass include_quoted to keep it. Pass latest (e.g. 3) to get only the newest messages of a long thread. The last message is the one to answer with reply_to_message.", readOnly,
 		func(ctx context.Context, input GetThreadInput) (mailbox.ThreadDetail, error) {
@@ -148,7 +174,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 
 	add(server, "send_email", "Send a new email (text and/or HTML, with attachments as base64 or references to existing attachments). Every To/Cc/Bcc address must be allowlisted. To answer a message, use reply_to_message instead: it addresses whoever wrote. With thread_id, the email is sent as a reply to the thread's latest message (subject defaults to \"Re: <thread subject>\"), but still only to the to/cc/bcc you give. reply_to sets Reply-To (allowlisted addresses only).", outbound,
 		service.Send)
-	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. Pass to/cc to override. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject.", outbound,
+	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject.", outbound,
 		func(ctx context.Context, input ReplyToMessageInput) (mailbox.SendResult, error) {
 			input.ReplyInput.ArchiveThread = input.ArchiveThread
 			return service.Reply(ctx, input.ReplyInput)
@@ -158,7 +184,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 
 	add(server, "create_draft", "Save a new draft without sending it. Recipients must be allowlisted.", mutating,
 		service.CreateDraft)
-	add(server, "create_reply_draft", "Save an in-thread reply as a draft without sending it.", mutating,
+	add(server, "create_reply_draft", "Save an in-thread reply as a draft without sending it. Recipients are chosen as in reply_to_message: cc/bcc add to the default recipients; pass to to replace them all.", mutating,
 		service.CreateReplyDraft)
 	add(server, "update_draft", "Replace a draft's recipients, subject, body and attachments.", mutating,
 		func(ctx context.Context, input UpdateDraftInput) (mailbox.DraftSummary, error) {

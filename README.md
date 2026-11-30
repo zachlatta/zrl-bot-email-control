@@ -76,6 +76,26 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
 - `reply_to_message` answers the sender, or the `Reply-To` address. Replying to a message this
   mailbox sent goes to that message's `Reply-To`, else its `To`, so no `to` is needed to follow
   up on the bot's own email.
+- On `reply_to_message` and `create_reply_draft`, `cc` and `bcc` add to the default recipients;
+  they do not replace them. With `reply_all`, an explicit `cc` is merged into the reply-all `Cc`
+  (duplicates removed). Only an explicit `to` replaces the default recipients, including the
+  reply-all ones. If the default recipient is not allowlisted, the reply is refused with
+  "The default reply recipient is not allowlisted; pass an explicit `to`." The final To, Cc and
+  Bcc are checked against the allowlist as on every other path.
+- Message and thread IDs may carry a leading `message:` or `thread:`, which is ignored.
+  `get_message` also takes `id` as an alias of `message_id` (if both are given they must agree).
+  A warehouse-style `account|id` is refused with a message to pass the bare Gmail ID from this
+  mailbox's search results.
+- **Em dash style warning.** When the To or Cc of a sent message includes an address in
+  `STYLE_CHECKED_RECIPIENTS` (Zach's own addresses), and the agent-written subject, `text` or
+  `html` contains an em dash (U+2014, `&mdash;`, `&#8212;` or `&#x2014;`, any case), the result
+  of `send_email`, `reply_to_message`, `forward_message` or `send_draft` carries
+  `"warnings": ["Style: em dash in mail to Zach. Next time use a comma, colon or period."]`.
+  The mail is still sent, unchanged; the warning is never an error. Quoted history and
+  forwarded originals added by the server do not count, nor do reply subjects (`Re: ...`).
+  For `send_draft`, the draft's server-added quote (the trailing `> ` block and the
+  `gmail_quote` HTML block) is cut before checking. Mail to other recipients is not checked.
+  Bcc does not trigger the check.
 - `send_email` takes `reply_to` (allowlisted addresses). To file a note quietly in the bot's own
   inbox, send it to the bot (put the bot's address in `ALLOWED_RECIPIENTS`) with `reply_to` set to
   the human: nobody is notified, and a later `reply_to_message` on it reaches the human.
@@ -118,6 +138,7 @@ Clients, hashed codes and tokens, and the Google token are stored in `DATA_DIR/s
 | --- | --- | --- |
 | `MCP_SECRET` | required, 24 or more characters | Admin login and approval of MCP clients |
 | `ALLOWED_RECIPIENTS` | empty (sending disabled) | Comma-separated bare addresses the bot may send to |
+| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail gets the em dash style warning. Advisory only; it never blocks a send and does not affect the allowlist |
 | `MAILBOX_ADDRESS` | `zrl-bot@hackclub.com` | The only Google account the server will use |
 | `PUBLIC_URL` | `http://<ADDR>` | Public origin; must be HTTPS unless loopback |
 | `ADDR` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address |

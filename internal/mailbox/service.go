@@ -39,6 +39,10 @@ var ErrNotConnected = errors.New("mailbox is not connected to Gmail yet; an admi
 type Config struct {
 	Address   string
 	Allowlist *recipients.Allowlist
+	// StyleChecked lists Zach's own addresses (STYLE_CHECKED_RECIPIENTS).
+	// Mail to them gets a non-blocking style warning; it never affects
+	// delivery or the allowlist.
+	StyleChecked []string
 	// Gmail returns an authorized client for the mailbox.
 	Gmail func(context.Context) (*gmail.Service, error)
 }
@@ -272,6 +276,10 @@ type MessageDetail struct {
 }
 
 func (s *Service) GetMessage(ctx context.Context, id string, options GetOptions) (MessageDetail, error) {
+	id, err := CleanID("message_id", id)
+	if err != nil {
+		return MessageDetail{}, err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return MessageDetail{}, err
@@ -298,6 +306,10 @@ type ThreadDetail struct {
 }
 
 func (s *Service) GetThread(ctx context.Context, id string, options ThreadOptions) (ThreadDetail, error) {
+	id, err := CleanID("thread_id", id)
+	if err != nil {
+		return ThreadDetail{}, err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return ThreadDetail{}, err
@@ -423,6 +435,10 @@ func (s *Service) GetAttachment(ctx context.Context, request AttachmentRequest) 
 }
 
 func (s *Service) fetchAttachment(ctx context.Context, service *gmail.Service, messageID, attachmentID string, maxBytes int64) (AttachmentInfo, []byte, error) {
+	messageID, err := CleanID("message_id", messageID)
+	if err != nil {
+		return AttachmentInfo{}, nil, err
+	}
 	message, err := service.Users.Messages.Get("me", messageID).Format("full").Context(ctx).Do()
 	if err != nil {
 		return AttachmentInfo{}, nil, err
@@ -471,6 +487,10 @@ func (s *Service) ModifyMessages(ctx context.Context, ids, add, remove []string)
 	if len(ids) == 0 {
 		return errors.New("message_ids is required")
 	}
+	ids, err := cleanIDs("message_ids", ids)
+	if err != nil {
+		return err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return err
@@ -493,6 +513,10 @@ func (s *Service) ModifyMessages(ctx context.Context, ids, add, remove []string)
 
 // ModifyThread adds and removes labels on every message in a thread.
 func (s *Service) ModifyThread(ctx context.Context, id string, add, remove []string) error {
+	id, err := CleanID("thread_id", id)
+	if err != nil {
+		return err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return err
@@ -532,6 +556,10 @@ func (s *Service) Untrash(ctx context.Context, ids []string) error {
 
 // TrashThread / UntrashThread act on a whole thread.
 func (s *Service) TrashThread(ctx context.Context, id string, trash bool) error {
+	id, err := CleanID("thread_id", id)
+	if err != nil {
+		return err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return err
@@ -549,6 +577,10 @@ func (s *Service) DeletePermanently(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return errors.New("message_ids is required")
 	}
+	ids, err := cleanIDs("message_ids", ids)
+	if err != nil {
+		return err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return err
@@ -564,6 +596,10 @@ func (s *Service) DeletePermanently(ctx context.Context, ids []string) error {
 func (s *Service) eachMessage(ctx context.Context, ids []string, apply func(*gmail.Service, string) error) error {
 	if len(ids) == 0 {
 		return errors.New("message_ids is required")
+	}
+	ids, err := cleanIDs("message_ids", ids)
+	if err != nil {
+		return err
 	}
 	service, err := s.gmail(ctx)
 	if err != nil {

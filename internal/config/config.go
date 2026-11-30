@@ -15,14 +15,17 @@ import (
 const minSecretLength = 24
 
 type Config struct {
-	MailboxAddress   string
-	Allowlist        *recipients.Allowlist
-	Secret           string
-	PublicURL        string
-	Addr             string
-	DataDir          string
-	GoogleClientJSON string
-	Version          string
+	MailboxAddress string
+	Allowlist      *recipients.Allowlist
+	// StyleCheckedRecipients are Zach's own addresses. Sends to them get a
+	// non-blocking style warning. It has no effect on the allowlist.
+	StyleCheckedRecipients []string
+	Secret                 string
+	PublicURL              string
+	Addr                   string
+	DataDir                string
+	GoogleClientJSON       string
+	Version                string
 }
 
 // Load reads configuration through getenv (os.Getenv in production).
@@ -54,6 +57,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("ALLOWED_RECIPIENTS: %w", err)
 	}
 	cfg.Allowlist = allowlist
+	styleChecked, err := recipients.ParseAllowlist(getenv("STYLE_CHECKED_RECIPIENTS"))
+	if err != nil {
+		return Config{}, fmt.Errorf("STYLE_CHECKED_RECIPIENTS: %w", err)
+	}
+	cfg.StyleCheckedRecipients = styleChecked.Addresses()
 	if err := checkPublicURL(cfg.PublicURL); err != nil {
 		return Config{}, err
 	}

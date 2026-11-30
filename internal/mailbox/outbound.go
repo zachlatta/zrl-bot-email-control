@@ -60,6 +60,9 @@ type SendResult struct {
 	// ArchiveError reports a failed archive_thread. The message was still
 	// sent, so it is not an error: failing the call would invite a resend.
 	ArchiveError string `json:"archive_error,omitempty" jsonschema:"The reply WAS sent, but archiving the thread failed; do not resend, archive it with modify_thread_labels."`
+	// Warnings are advisory notes on what the agent wrote, such as the em
+	// dash style check. The message was sent unchanged.
+	Warnings []string `json:"warnings,omitempty" jsonschema:"Advisory notes on what you wrote. The message WAS sent; do not resend. Apply them next time."`
 }
 
 // sendResult describes sent from the raw bytes that were gated and delivered.
@@ -185,6 +188,12 @@ func (s *Service) Send(ctx context.Context, outgoing Outgoing) (SendResult, erro
 	if err := s.precheck(outgoing.To, outgoing.Cc, outgoing.Bcc); err != nil {
 		return SendResult{}, err
 	}
+	threadID, err := CleanID("thread_id", outgoing.ThreadID)
+	if err != nil {
+		return SendResult{}, err
+	}
+	outgoing.ThreadID = threadID
+	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, outgoing.Subject, outgoing.Text, outgoing.HTML)
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return SendResult{}, err
@@ -197,16 +206,18 @@ func (s *Service) Send(ctx context.Context, outgoing Outgoing) (SendResult, erro
 	if err != nil {
 		return SendResult{}, err
 	}
-	return sendResult(sent, raw), nil
+	result := sendResult(sent, raw)
+	result.Warnings = warnings
+	return result, nil
 }
 
 // ReplyInput replies within an existing thread.
 type ReplyInput struct {
 	MessageID       string            `json:"message_id" jsonschema:"ID of the message being replied to."`
-	ReplyAll        bool              `json:"reply_all,omitempty" jsonschema:"Also include the original To and Cc recipients."`
-	To              []string          `json:"to,omitempty" jsonschema:"Override the recipients instead of deriving them from the original."`
-	Cc              []string          `json:"cc,omitempty"`
-	Bcc             []string          `json:"bcc,omitempty"`
+	ReplyAll        bool              `json:"reply_all,omitempty" jsonschema:"Also include the original To and Cc recipients (as Cc). An explicit cc is merged in."`
+	To              []string          `json:"to,omitempty" jsonschema:"Replace the default recipients (and reply_all) with these. Omit to reply to the sender."`
+	Cc              []string          `json:"cc,omitempty" jsonschema:"Added to the default recipients; does not replace them."`
+	Bcc             []string          `json:"bcc,omitempty" jsonschema:"Added to the default recipients; does not replace them."`
 	Text            string            `json:"text,omitempty" jsonschema:"Plain-text body. With html, optional: when omitted it is made from the HTML (links keep their URLs)."`
 	HTML            string            `json:"html,omitempty" jsonschema:"HTML body. Sent with a plain-text alternative: text, or text made from this HTML."`
 	Attachments     []AttachmentInput `json:"attachments,omitempty"`
@@ -226,6 +237,8 @@ func (s *Service) Reply(ctx context.Context, input ReplyInput) (SendResult, erro
 	if err != nil {
 		return SendResult{}, err
 	}
+	// The subject and quote are the server's; only the agent's body counts.
+	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, input.Text, input.HTML)
 	raw, err := s.compose(ctx, service, outgoing)
 	if err != nil {
 		return SendResult{}, err
@@ -235,6 +248,7 @@ func (s *Service) Reply(ctx context.Context, input ReplyInput) (SendResult, erro
 		return SendResult{}, err
 	}
 	result := sendResult(sent, raw)
+	result.Warnings = warnings
 	if input.ArchiveThread {
 		if err := s.ModifyThread(ctx, sent.ThreadId, nil, []string{"INBOX"}); err != nil {
 			result.ArchiveError = err.Error()
@@ -246,16 +260,22 @@ func (s *Service) Reply(ctx context.Context, input ReplyInput) (SendResult, erro
 }
 
 func (s *Service) replyOutgoing(ctx context.Context, service *gmail.Service, input ReplyInput) (Outgoing, error) {
-	if input.MessageID == "" {
+	messageID, err := CleanID("message_id", input.MessageID)
+	if err != nil {
+		return Outgoing{}, err
+	}
+	if messageID == "" {
 		return Outgoing{}, errors.New("message_id is required")
 	}
-	original, err := service.Users.Messages.Get("me", input.MessageID).Format("full").Context(ctx).Do()
+	original, err := service.Users.Messages.Get("me", messageID).Format("full").Context(ctx).Do()
 	if err != nil {
 		return Outgoing{}, err
 	}
 	headers := headerMap(original.Payload)
 	outgoing := Outgoing{To: input.To, Cc: input.Cc, Bcc: input.Bcc, Text: input.Text, HTML: input.HTML, Attachments: input.Attachments, ThreadID: original.ThreadId}
-	if len(input.To)+len(input.Cc)+len(input.Bcc) == 0 {
+	// An explicit to replaces every derived recipient. Otherwise the reply
+	// goes to the default To, and cc/bcc only add to it.
+	if len(input.To) == 0 {
 		from := addressesOf(headers["from"])
 		switch {
 		case headers["reply-to"] != "":
@@ -265,19 +285,27 @@ func (s *Service) replyOutgoing(ctx context.Context, service *gmail.Service, inp
 		default:
 			outgoing.To = from
 		}
-		if input.ReplyAll {
-			outgoing.Cc = slices.Concat(addressesOf(headers["to"]), addressesOf(headers["cc"]))
-		}
 		outgoing.To = s.withoutSelf(dedupe(outgoing.To, nil))
-		outgoing.Cc = s.withoutSelf(dedupe(outgoing.Cc, outgoing.To))
-		if err := s.cfg.Allowlist.CheckAddresses(slices.Concat(outgoing.To, outgoing.Cc)); err != nil {
-			return Outgoing{}, fmt.Errorf("%w; pass explicit to/cc to redirect the reply to allowed addresses", err)
+		if len(outgoing.To) > 0 {
+			if err := s.cfg.Allowlist.CheckAddresses(outgoing.To); err != nil {
+				return Outgoing{}, fmt.Errorf("The default reply recipient is not allowlisted; pass an explicit `to`. (%w)", err)
+			}
 		}
+		if input.ReplyAll {
+			replyAll := s.withoutSelf(dedupe(slices.Concat(addressesOf(headers["to"]), addressesOf(headers["cc"])), outgoing.To))
+			if len(replyAll) > 0 {
+				if err := s.cfg.Allowlist.CheckAddresses(replyAll); err != nil {
+					return Outgoing{}, fmt.Errorf("%w; the reply-all recipients are not all allowlisted: drop reply_all or pass an explicit `to`", err)
+				}
+			}
+			outgoing.Cc = slices.Concat(replyAll, input.Cc)
+		}
+		outgoing.Cc = dedupe(outgoing.Cc, outgoing.To)
 	}
 	outgoing.Subject = replySubject(decodeHeader(headers["subject"]))
-	messageID := strings.TrimSpace(headers["message-id"])
-	outgoing.inReplyTo = messageID
-	outgoing.references = strings.TrimSpace(strings.Join(strings.Fields(headers["references"]+" "+messageID), " "))
+	headerMessageID := strings.TrimSpace(headers["message-id"])
+	outgoing.inReplyTo = headerMessageID
+	outgoing.references = strings.TrimSpace(strings.Join(strings.Fields(headers["references"]+" "+headerMessageID), " "))
 	if !input.OmitQuote {
 		body := detail(original, GetOptions{IncludeHTML: true})
 		attribution := replyAttribution(headers["date"], decodeHeader(headers["from"]))
@@ -316,7 +344,11 @@ func (s *Service) Forward(ctx context.Context, input ForwardInput) (SendResult, 
 	if err != nil {
 		return SendResult{}, err
 	}
-	original, err := service.Users.Messages.Get("me", input.MessageID).Format("full").Context(ctx).Do()
+	messageID, err := CleanID("message_id", input.MessageID)
+	if err != nil {
+		return SendResult{}, err
+	}
+	original, err := service.Users.Messages.Get("me", messageID).Format("full").Context(ctx).Do()
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -327,7 +359,7 @@ func (s *Service) Forward(ctx context.Context, input ForwardInput) (SendResult, 
 		subject = "Fwd: " + subject
 	}
 	var meta strings.Builder
-	meta.WriteString("---------- Forwarded message ---------\n")
+	meta.WriteString(forwardedMarker + "\n")
 	for _, field := range []struct{ name, key string }{{"From", "from"}, {"Date", "date"}, {"Subject", "subject"}, {"To", "to"}, {"Cc", "cc"}} {
 		if value := decodeHeader(headers[field.key]); value != "" {
 			fmt.Fprintf(&meta, "%s: %s\n", field.name, value)
@@ -352,6 +384,8 @@ func (s *Service) Forward(ctx context.Context, input ForwardInput) (SendResult, 
 		}
 	}
 	outgoing.Attachments = append(outgoing.Attachments, input.Attachments...)
+	// Only the agent's note counts; the forwarded original is not theirs.
+	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, input.Text, input.HTML)
 	raw, err := s.compose(ctx, service, outgoing)
 	if err != nil {
 		return SendResult{}, err
@@ -360,8 +394,13 @@ func (s *Service) Forward(ctx context.Context, input ForwardInput) (SendResult, 
 	if err != nil {
 		return SendResult{}, err
 	}
-	return sendResult(sent, raw), nil
+	result := sendResult(sent, raw)
+	result.Warnings = warnings
+	return result, nil
 }
+
+// forwardedMarker opens the forwarded original in a forward.
+const forwardedMarker = "---------- Forwarded message ---------"
 
 // DraftSummary lists a draft.
 type DraftSummary struct {
@@ -407,6 +446,11 @@ func (s *Service) saveDraft(ctx context.Context, id string, outgoing Outgoing) (
 	if err := s.precheck(outgoing.To, outgoing.Cc, outgoing.Bcc); err != nil {
 		return DraftSummary{}, err
 	}
+	threadID, err := CleanID("thread_id", outgoing.ThreadID)
+	if err != nil {
+		return DraftSummary{}, err
+	}
+	outgoing.ThreadID = threadID
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return DraftSummary{}, err
@@ -495,14 +539,17 @@ func (s *Service) SendDraft(ctx context.Context, id string) (SendResult, error) 
 	if err != nil {
 		return SendResult{}, fmt.Errorf("decode draft: %w", err)
 	}
+	warnings := s.draftStyleWarnings(raw)
 	sent, err := s.deliver(ctx, service, raw, draft.Message.ThreadId)
 	if err != nil {
 		return SendResult{}, err
 	}
 	if err := service.Users.Drafts.Delete("me", id).Context(ctx).Do(); err != nil {
-		return SendResult{ID: sent.Id, ThreadID: sent.ThreadId}, fmt.Errorf("sent as %s but could not delete draft %s: %w", sent.Id, id, err)
+		return SendResult{ID: sent.Id, ThreadID: sent.ThreadId, Warnings: warnings}, fmt.Errorf("sent as %s but could not delete draft %s: %w", sent.Id, id, err)
 	}
-	return sendResult(sent, raw), nil
+	result := sendResult(sent, raw)
+	result.Warnings = warnings
+	return result, nil
 }
 
 func (s *Service) DeleteDraft(ctx context.Context, id string) error {

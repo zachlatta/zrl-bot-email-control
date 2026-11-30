@@ -1094,3 +1094,126 @@ func TestMessageTextUsesLF(t *testing.T) {
 		t.Fatalf("text = %q", message.Text)
 	}
 }
+
+// newServiceWith builds a service with its own allowlist and style-checked
+// recipients.
+func newServiceWith(t *testing.T, allowed string, styleChecked ...string) (*Service, *gmailfake.Server) {
+	t.Helper()
+	fake := gmailfake.New(t, bot)
+	allow, err := recipients.ParseAllowlist(allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{
+		Address:      bot,
+		Allowlist:    allow,
+		StyleChecked: styleChecked,
+		Gmail: func(context.Context) (*gmail.Service, error) {
+			return fake.Service(t), nil
+		},
+	})
+	return service, fake
+}
+
+// Passing only cc or bcc adds recipients; the reply still goes to whoever
+// the default To would have been.
+func TestReplyWithOnlyCcOrBccKeepsDefaultTo(t *testing.T) {
+	ownMessage := "From: zrl-bot@hackclub.com\nTo: zach@zachlatta.com\nSubject: Task\nMessage-ID: <own-cc@zrl-bot-email-control>\n\nOn it.\n"
+	replyToMessage := "From: Stranger <someone@example.com>\nReply-To: zach@zachlatta.com\nTo: zrl-bot@hackclub.com\nSubject: Via form\nMessage-ID: <form-1@example.com>\n\nHi.\n"
+	for name, test := range map[string]struct {
+		raw     string
+		input   ReplyInput
+		to, cc  []string
+		wantBcc []string
+	}{
+		"sender, cc":      {raw: inboundFromZach, input: ReplyInput{Cc: []string{"zach@zachlatta.com"}}, to: []string{"zach@hackclub.com"}, cc: []string{"zach@zachlatta.com"}},
+		"sender, bcc":     {raw: inboundFromZach, input: ReplyInput{Bcc: []string{"zach@zachlatta.com"}}, to: []string{"zach@hackclub.com"}, wantBcc: []string{"zach@zachlatta.com"}},
+		"reply-to, cc":    {raw: replyToMessage, input: ReplyInput{Cc: []string{"zach@hackclub.com"}}, to: []string{"zach@zachlatta.com"}, cc: []string{"zach@hackclub.com"}},
+		"own message, cc": {raw: ownMessage, input: ReplyInput{Cc: []string{"zach@hackclub.com"}}, to: []string{"zach@zachlatta.com"}, cc: []string{"zach@hackclub.com"}},
+		"own message, bcc": {raw: ownMessage, input: ReplyInput{Bcc: []string{"zach@hackclub.com"}}, to: []string{"zach@zachlatta.com"},
+			wantBcc: []string{"zach@hackclub.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, fake := newService(t)
+			id := fake.AddMessage(test.raw, "INBOX")
+			input := test.input
+			input.MessageID, input.Text = id, "ok"
+			result, err := service.Reply(t.Context(), input)
+			if err != nil {
+				t.Fatalf("Reply: %v", err)
+			}
+			if !slices.Equal(result.To, test.to) || !slices.Equal(result.Cc, test.cc) || !slices.Equal(result.Bcc, test.wantBcc) {
+				t.Fatalf("to=%v cc=%v bcc=%v, want to=%v cc=%v bcc=%v", result.To, result.Cc, result.Bcc, test.to, test.cc, test.wantBcc)
+			}
+			if len(fake.Sent()) != 1 {
+				t.Fatalf("sent %d", len(fake.Sent()))
+			}
+		})
+	}
+}
+
+func TestReplyDraftWithOnlyCcKeepsDefaultTo(t *testing.T) {
+	service, fake := newService(t)
+	id := fake.AddMessage(inboundFromZach, "INBOX")
+	draft, err := service.CreateReplyDraft(t.Context(), ReplyInput{MessageID: id, Cc: []string{"zach@zachlatta.com"}, Text: "ok"})
+	if err != nil {
+		t.Fatalf("CreateReplyDraft: %v", err)
+	}
+	if draft.To != "zach@hackclub.com" {
+		t.Fatalf("draft to = %q", draft.To)
+	}
+}
+
+// reply_all with an explicit cc keeps the reply-all Cc and adds to it.
+func TestReplyAllMergesExplicitCc(t *testing.T) {
+	service, fake := newServiceWith(t, "zach@hackclub.com,zach@zachlatta.com,teammate@example.org")
+	id := fake.AddMessage(inboundFromZach, "INBOX")
+	result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, ReplyAll: true, Cc: []string{"teammate@example.org", "ZACH@zachlatta.com"}, Text: "ok"})
+	if err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	if !slices.Equal(result.To, []string{"zach@hackclub.com"}) || !slices.Equal(result.Cc, []string{"zach@zachlatta.com", "teammate@example.org"}) {
+		t.Fatalf("to=%v cc=%v", result.To, result.Cc)
+	}
+}
+
+func TestReplyCcWithStrangerDefaultToSaysPassTo(t *testing.T) {
+	service, fake := newService(t)
+	id := fake.AddMessage(inboundFromStranger, "INBOX")
+	for _, input := range []ReplyInput{{Cc: []string{"zach@hackclub.com"}}, {Bcc: []string{"zach@hackclub.com"}}, {}} {
+		input.MessageID, input.Text = id, "ok"
+		_, err := service.Reply(t.Context(), input)
+		assertBlocked(t, fake, err)
+		if err == nil || !strings.Contains(err.Error(), "The default reply recipient is not allowlisted; pass an explicit `to`.") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
+// Every reply path with cc/bcc still blocks a stranger in To, Cc or Bcc,
+// whether sending or saving a draft.
+func TestReplyWithCcOrBccBlocksStrangers(t *testing.T) {
+	for name, input := range map[string]ReplyInput{
+		"to":                   {To: []string{"someone@example.com"}, Cc: []string{"zach@zachlatta.com"}},
+		"cc":                   {Cc: []string{"someone@example.com"}},
+		"bcc":                  {Bcc: []string{"someone@example.com"}},
+		"cc and bcc":           {Cc: []string{"zach@zachlatta.com"}, Bcc: []string{"someone@example.com"}},
+		"reply_all cc":         {ReplyAll: true, Cc: []string{"someone@example.com"}},
+		"reply_all bcc":        {ReplyAll: true, Bcc: []string{"someone@example.com"}},
+		"display name in cc":   {Cc: []string{"Zach <someone@example.com>"}},
+		"two addresses in bcc": {Bcc: []string{"zach@hackclub.com, someone@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, fake := newService(t)
+			id := fake.AddMessage(inboundFromZach, "INBOX")
+			input.MessageID, input.Text = id, "ok"
+			_, err := service.Reply(t.Context(), input)
+			assertBlocked(t, fake, err)
+			_, err = service.CreateReplyDraft(t.Context(), input)
+			assertBlocked(t, fake, err)
+			if ids := fake.DraftIDs(); len(ids) != 0 {
+				t.Fatalf("blocked reply draft stored: %v", ids)
+			}
+		})
+	}
+}

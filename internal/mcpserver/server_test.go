@@ -268,3 +268,94 @@ func TestArchiveThreadOnlyOnReplyTool(t *testing.T) {
 		}
 	}
 }
+
+func toolDescription(t *testing.T, session *mcp.ClientSession, name string) string {
+	t.Helper()
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == name {
+			return tool.Description
+		}
+	}
+	t.Fatalf("tool %s not found", name)
+	return ""
+}
+
+func TestReplyToolsSayCcAndBccAdd(t *testing.T) {
+	session, _ := connect(t)
+	for _, name := range []string{"reply_to_message", "create_reply_draft"} {
+		if description := toolDescription(t, session, name); !strings.Contains(description, "cc/bcc add to the default recipients") {
+			t.Errorf("%s description does not say cc/bcc add: %q", name, description)
+		}
+	}
+}
+
+func TestReplyToolCcKeepsDefaultTo(t *testing.T) {
+	session, fake := connect(t)
+	id := fake.AddMessage("From: zach@hackclub.com\nTo: zrl-bot@hackclub.com\nSubject: task\nMessage-ID: <t2@x>\nContent-Type: text/plain\n\nDo it\n", "INBOX")
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "reply_to_message", map[string]any{"message_id": id, "cc": []string{"zach@zachlatta.com"}, "text": "Done."}), &sent)
+	if !slices.Equal(sent.To, []string{"zach@hackclub.com"}) || !slices.Equal(sent.Cc, []string{"zach@zachlatta.com"}) {
+		t.Fatalf("reply = %#v", sent)
+	}
+}
+
+func TestGetMessageAcceptsIDAlias(t *testing.T) {
+	session, fake := connect(t)
+	id := fake.AddMessage("From: zach@hackclub.com\nTo: zrl-bot@hackclub.com\nSubject: alias\nContent-Type: text/plain\n\nhi\n", "INBOX")
+	for _, args := range []map[string]any{
+		{"id": id},
+		{"id": "message:" + id},
+		{"message_id": "message:" + id},
+		{"id": id, "message_id": id},
+	} {
+		var message mailbox.MessageDetail
+		structured(t, call(t, session, "get_message", args), &message)
+		if message.ID != id || message.Subject != "alias" {
+			t.Fatalf("get_message %v = %#v", args, message)
+		}
+	}
+	conflict := call(t, session, "get_message", map[string]any{"id": id, "message_id": "other"})
+	if !conflict.IsError || !strings.Contains(text(conflict), "id and message_id") {
+		t.Fatalf("conflicting ids: error=%v %q", conflict.IsError, text(conflict))
+	}
+	missing := call(t, session, "get_message", map[string]any{})
+	if !missing.IsError || !strings.Contains(text(missing), "message_id is required") {
+		t.Fatalf("missing id: error=%v %q", missing.IsError, text(missing))
+	}
+	warehouse := call(t, session, "get_message", map[string]any{"id": "zrl-bot@hackclub.com|" + id})
+	if !warehouse.IsError || !strings.Contains(text(warehouse), "bare Gmail") {
+		t.Fatalf("warehouse id: error=%v %q", warehouse.IsError, text(warehouse))
+	}
+}
+
+func TestSendToolReturnsStyleWarning(t *testing.T) {
+	fake := gmailfake.New(t, bot)
+	allow, _ := recipients.ParseAllowlist("zach@hackclub.com,zach@zachlatta.com")
+	service := mailbox.New(mailbox.Config{Address: bot, Allowlist: allow, StyleChecked: []string{"zach@hackclub.com"}, Gmail: func(context.Context) (*gmail.Service, error) { return fake.Service(t), nil }})
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = New(service, "test").Run(ctx, serverTransport) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	result := call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": "Done — shipped."})
+	var sent mailbox.SendResult
+	structured(t, result, &sent)
+	want := "Style: em dash in mail to Zach. Next time use a comma, colon or period."
+	if !slices.Equal(sent.Warnings, []string{want}) || !strings.Contains(text(result), want) || len(fake.Sent()) != 1 {
+		t.Fatalf("send = %#v (%q), delivered %d", sent, text(result), len(fake.Sent()))
+	}
+	sent = mailbox.SendResult{}
+	structured(t, call(t, session, "send_email", map[string]any{"to": []string{"zach@zachlatta.com"}, "subject": "hi", "text": "Done — shipped."}), &sent)
+	if len(sent.Warnings) != 0 || len(fake.Sent()) != 2 {
+		t.Fatalf("other recipient: %#v, delivered %d", sent, len(fake.Sent()))
+	}
+}

@@ -48,7 +48,7 @@ func New(cfg config.Config, fileStore *store.FileStore, options Options) (http.H
 			return googleauth.Status{Configured: true, Connected: err == nil, Email: cfg.MailboxAddress}
 		}
 	}
-	service := mailbox.New(mailbox.Config{Address: cfg.MailboxAddress, Allowlist: cfg.Allowlist, Gmail: gmailSource})
+	service := mailbox.New(mailbox.Config{Address: cfg.MailboxAddress, Allowlist: cfg.Allowlist, StyleChecked: cfg.StyleCheckedRecipients, Gmail: gmailSource})
 
 	oauthServer := auth.NewServer(auth.Config{Issuer: cfg.PublicURL, Secret: cfg.Secret, Store: fileStore})
 	webHandler := web.New(web.Config{

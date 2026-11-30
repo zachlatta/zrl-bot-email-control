@@ -52,11 +52,26 @@ func TestRejectsUnsafeConfig(t *testing.T) {
 		"short secret":     {"MCP_SECRET": "short"},
 		"bad allowlist":    {"MCP_SECRET": secret, "ALLOWED_RECIPIENTS": "Zach <zach@hackclub.com>"},
 		"bad mailbox":      {"MCP_SECRET": secret, "MAILBOX_ADDRESS": "nope"},
+		"bad style list":   {"MCP_SECRET": secret, "STYLE_CHECKED_RECIPIENTS": "Zach <zach@hackclub.com>"},
 		"public http":      {"MCP_SECRET": secret, "PUBLIC_URL": "http://mail.example.com"},
 		"public with path": {"MCP_SECRET": secret, "PUBLIC_URL": "https://mail.example.com/sub"},
 	} {
 		if _, err := Load(env(values)); err == nil {
 			t.Errorf("%s: Load succeeded", name)
 		}
+	}
+}
+
+func TestStyleCheckedRecipients(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"MCP_SECRET": secret, "STYLE_CHECKED_RECIPIENTS": " Owner@Example.com, other@example.org "}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.StyleCheckedRecipients, ",") != "other@example.org,owner@example.com" {
+		t.Fatalf("style-checked = %v", cfg.StyleCheckedRecipients)
+	}
+	cfg, err = Load(env(map[string]string{"MCP_SECRET": secret}))
+	if err != nil || len(cfg.StyleCheckedRecipients) != 0 {
+		t.Fatalf("default style-checked = %v, %v", cfg.StyleCheckedRecipients, err)
 	}
 }
