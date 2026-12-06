@@ -71,13 +71,32 @@ type GetThreadInput struct {
 	mailbox.ThreadOptions
 }
 
+// styleHelp ends the description of every tool that sends.
+const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. Call check_style first to avoid this. Set style_override only if Zach asked for it. Likely commit hashes, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
+
+type SendEmailInput struct {
+	mailbox.Outgoing
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+}
+
 type ReplyToMessageInput struct {
 	mailbox.ReplyInput
-	ArchiveThread bool `json:"archive_thread,omitempty" jsonschema:"After the reply is sent, archive the whole thread (remove INBOX). Nothing is archived if the send fails."`
+	ArchiveThread bool   `json:"archive_thread,omitempty" jsonschema:"After the reply is sent, archive the whole thread (remove INBOX). Nothing is archived if the send fails."`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+}
+
+type ForwardMessageInput struct {
+	mailbox.ForwardInput
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type DraftIDInput struct {
 	DraftID string `json:"draft_id"`
+}
+
+type SendDraftInput struct {
+	DraftID       string `json:"draft_id"`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type UpdateDraftInput struct {
@@ -125,7 +144,8 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			"Outgoing mail is hard-limited by the server: every To, Cc and Bcc address must be one of: %s. "+
 			"Anything else is rejected before it reaches Gmail; do not try to work around it. "+
 			"Message and thread IDs come from search_messages / search_threads: pass them bare (a leading \"message:\" or \"thread:\" is ignored; warehouse \"account|id\" forms are refused). "+
-			"A send result may carry warnings: they are advisory and the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
+			"Mail to Zach's own addresses must follow his writing rules: a send whose text contains an em dash or a Gmail message id is refused (nothing is sent) with what to rewrite; rewrite it and send again. "+
+			"Use check_style to check a message before sending. A send result may carry warnings (likely commit hashes, environment variable names, home-directory paths): the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
 			service.Address(), allowed),
 	})
 	closed := false
@@ -172,15 +192,24 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			}}, data, nil
 		})
 
-	add(server, "send_email", "Send a new email (text and/or HTML, with attachments as base64 or references to existing attachments). Every To/Cc/Bcc address must be allowlisted. To answer a message, use reply_to_message instead: it addresses whoever wrote. With thread_id, the email is sent as a reply to the thread's latest message (subject defaults to \"Re: <thread subject>\"), but still only to the to/cc/bcc you give. reply_to sets Reply-To (allowlisted addresses only).", outbound,
-		service.Send)
-	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject.", outbound,
+	add(server, "send_email", "Send a new email (text and/or HTML, with attachments as base64 or references to existing attachments). Every To/Cc/Bcc address must be allowlisted. To answer a message, use reply_to_message instead: it addresses whoever wrote. With thread_id, the email is sent as a reply to the thread's latest message (subject defaults to \"Re: <thread subject>\"), but still only to the to/cc/bcc you give. reply_to sets Reply-To (allowlisted addresses only)."+styleHelp, outbound,
+		func(ctx context.Context, input SendEmailInput) (mailbox.SendResult, error) {
+			input.Outgoing.StyleOverride = input.StyleOverride
+			return service.Send(ctx, input.Outgoing)
+		})
+	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject."+styleHelp, outbound,
 		func(ctx context.Context, input ReplyToMessageInput) (mailbox.SendResult, error) {
 			input.ReplyInput.ArchiveThread = input.ArchiveThread
+			input.ReplyInput.StyleOverride = input.StyleOverride
 			return service.Reply(ctx, input.ReplyInput)
 		})
-	add(server, "forward_message", "Forward a message, including its attachments by default, with an optional note.", outbound,
-		service.Forward)
+	add(server, "forward_message", "Forward a message, including its attachments by default, with an optional note. Only the note is style-checked."+styleHelp, outbound,
+		func(ctx context.Context, input ForwardMessageInput) (mailbox.SendResult, error) {
+			input.ForwardInput.StyleOverride = input.StyleOverride
+			return service.Forward(ctx, input.ForwardInput)
+		})
+	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id) or warn about (likely commit hash, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
+		service.CheckStyle)
 
 	add(server, "create_draft", "Save a new draft without sending it. Recipients must be allowlisted.", mutating,
 		service.CreateDraft)
@@ -199,9 +228,9 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 		func(ctx context.Context, input DraftIDInput) (mailbox.Draft, error) {
 			return service.GetDraft(ctx, input.DraftID)
 		})
-	add(server, "send_draft", "Send a draft. Its current recipients are re-checked against the allowlist first.", outbound,
-		func(ctx context.Context, input DraftIDInput) (mailbox.SendResult, error) {
-			return service.SendDraft(ctx, input.DraftID)
+	add(server, "send_draft", "Send a draft. Its current recipients are re-checked against the allowlist first."+styleHelp, outbound,
+		func(ctx context.Context, input SendDraftInput) (mailbox.SendResult, error) {
+			return service.SendDraft(ctx, input.DraftID, input.StyleOverride)
 		})
 	add(server, "delete_draft", "Permanently delete a draft.", destructive,
 		func(ctx context.Context, input DraftIDInput) (OK, error) {

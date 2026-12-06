@@ -17,8 +17,8 @@ const minSecretLength = 24
 type Config struct {
 	MailboxAddress string
 	Allowlist      *recipients.Allowlist
-	// StyleCheckedRecipients are Zach's own addresses. Sends to them get a
-	// non-blocking style warning. It has no effect on the allowlist.
+	// StyleCheckedRecipients are Zach's own addresses. Sends to them are
+	// style-checked (see mailbox/style.go). It has no effect on the allowlist.
 	StyleCheckedRecipients []string
 	Secret                 string
 	PublicURL              string

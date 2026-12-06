@@ -81,7 +81,7 @@ func TestToolCatalog(t *testing.T) {
 	}
 	for _, want := range []string{
 		"get_mailbox_info", "search_messages", "search_threads", "get_message", "get_thread", "get_attachment",
-		"send_email", "reply_to_message", "forward_message",
+		"send_email", "reply_to_message", "forward_message", "check_style",
 		"create_draft", "create_reply_draft", "update_draft", "list_drafts", "get_draft", "send_draft", "delete_draft",
 		"modify_message_labels", "modify_thread_labels", "archive_messages", "mark_read", "mark_unread",
 		"trash_messages", "untrash_messages", "trash_thread", "untrash_thread", "delete_messages_permanently",
@@ -332,7 +332,9 @@ func TestGetMessageAcceptsIDAlias(t *testing.T) {
 	}
 }
 
-func TestSendToolReturnsStyleWarning(t *testing.T) {
+// styleSession is connect with zach@hackclub.com style-checked.
+func styleSession(t *testing.T) (*mcp.ClientSession, *gmailfake.Server) {
+	t.Helper()
 	fake := gmailfake.New(t, bot)
 	allow, _ := recipients.ParseAllowlist("zach@hackclub.com,zach@zachlatta.com")
 	service := mailbox.New(mailbox.Config{Address: bot, Allowlist: allow, StyleChecked: []string{"zach@hackclub.com"}, Gmail: func(context.Context) (*gmail.Service, error) { return fake.Service(t), nil }})
@@ -345,17 +347,121 @@ func TestSendToolReturnsStyleWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
+	return session, fake
+}
 
-	result := call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": "Done — shipped."})
-	var sent mailbox.SendResult
-	structured(t, result, &sent)
-	want := "Style: em dash in mail to Zach. Next time use a comma, colon or period."
-	if !slices.Equal(sent.Warnings, []string{want}) || !strings.Contains(text(result), want) || len(fake.Sent()) != 1 {
-		t.Fatalf("send = %#v (%q), delivered %d", sent, text(result), len(fake.Sent()))
+// Each outbound tool refuses an em dash to Zach, sends with style_override,
+// and sends a rewrite.
+func TestSendToolsRefuseStyleToZach(t *testing.T) {
+	for _, tool := range []string{"send_email", "reply_to_message", "forward_message", "send_draft"} {
+		t.Run(tool, func(t *testing.T) {
+			session, fake := styleSession(t)
+			args := func(body, override string) map[string]any {
+				args := map[string]any{"text": body}
+				switch tool {
+				case "send_email":
+					args["to"], args["subject"] = []string{"zach@hackclub.com"}, "hi"
+				case "reply_to_message":
+					args["message_id"] = fake.AddMessage("From: zach@hackclub.com\nTo: "+bot+"\nSubject: Q\nMessage-ID: <q@x>\n\nQ?\n", "INBOX")
+				case "forward_message":
+					args["message_id"], args["to"] = fake.AddMessage("From: zach@hackclub.com\nTo: "+bot+"\nSubject: Q\nMessage-ID: <q@x>\n\nQ?\n", "INBOX"), []string{"zach@hackclub.com"}
+				case "send_draft":
+					var draft mailbox.DraftSummary
+					structured(t, call(t, session, "create_draft", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": body}), &draft)
+					args = map[string]any{"draft_id": draft.ID}
+				}
+				if override != "" {
+					args["style_override"] = override
+				}
+				return args
+			}
+
+			refused := call(t, session, tool, args("Done — shipped.", ""))
+			if !refused.IsError || !strings.Contains(text(refused), "Not sent") || !strings.Contains(text(refused), "em dash") || len(fake.Sent()) != 0 {
+				t.Fatalf("em dash: error=%v %q, delivered %d", refused.IsError, text(refused), len(fake.Sent()))
+			}
+
+			var sent mailbox.SendResult
+			structured(t, call(t, session, tool, args("Done, shipped.", "")), &sent)
+			if len(sent.Warnings) != 0 || len(fake.Sent()) != 1 {
+				t.Fatalf("rewrite: %#v, delivered %d", sent, len(fake.Sent()))
+			}
+
+			sent = mailbox.SendResult{}
+			structured(t, call(t, session, tool, args("Ids — 19a2b3c4d5e6f708.", "Zach asked for the ids")), &sent)
+			if len(sent.Warnings) != 2 || !strings.Contains(strings.Join(sent.Warnings, " "), "Zach asked for the ids") || len(fake.Sent()) != 2 {
+				t.Fatalf("override: %#v, delivered %d", sent, len(fake.Sent()))
+			}
+
+			sent = mailbox.SendResult{}
+			structured(t, call(t, session, tool, args("Fixed in 4f2a9c1.", "")), &sent)
+			if len(sent.Warnings) != 1 || !strings.Contains(sent.Warnings[0], "commit hash") || len(fake.Sent()) != 3 {
+				t.Fatalf("warning: %#v, delivered %d", sent, len(fake.Sent()))
+			}
+		})
 	}
-	sent = mailbox.SendResult{}
-	structured(t, call(t, session, "send_email", map[string]any{"to": []string{"zach@zachlatta.com"}, "subject": "hi", "text": "Done — shipped."}), &sent)
-	if len(sent.Warnings) != 0 || len(fake.Sent()) != 2 {
+}
+
+func TestSendToolStyleIgnoresOtherRecipients(t *testing.T) {
+	session, fake := styleSession(t)
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "send_email", map[string]any{"to": []string{"zach@zachlatta.com"}, "subject": "hi", "text": "Done — shipped. 19a2b3c4d5e6f708"}), &sent)
+	if len(sent.Warnings) != 0 || len(fake.Sent()) != 1 {
 		t.Fatalf("other recipient: %#v, delivered %d", sent, len(fake.Sent()))
+	}
+}
+
+// style_override does not get a stranger past the allowlist.
+func TestStyleOverrideDoesNotBypassGate(t *testing.T) {
+	session, fake := styleSession(t)
+	for _, field := range []string{"to", "cc", "bcc"} {
+		args := map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": "a — b", "style_override": "Zach asked"}
+		args[field] = []string{"someone@example.com"}
+		if blocked := call(t, session, "send_email", args); !blocked.IsError || !strings.Contains(text(blocked), "not allowed") {
+			t.Fatalf("%s: error=%v %q", field, blocked.IsError, text(blocked))
+		}
+	}
+	if len(fake.Sent()) != 0 {
+		t.Fatalf("delivered %d", len(fake.Sent()))
+	}
+}
+
+func TestCheckStyleTool(t *testing.T) {
+	session, fake := styleSession(t)
+	var report mailbox.StyleReport
+	structured(t, call(t, session, "check_style", map[string]any{"to": []string{"zach@hackclub.com"}, "text": "Done — shipped."}), &report)
+	if !report.WouldRefuse || len(report.Findings) != 1 || report.Findings[0].Rule != "em_dash" || !strings.Contains(report.Message, "em dash") {
+		t.Fatalf("report = %#v", report)
+	}
+	report = mailbox.StyleReport{}
+	structured(t, call(t, session, "check_style", map[string]any{"text": "Done, shipped."}), &report)
+	if report.WouldRefuse || len(report.Findings) != 0 {
+		t.Fatalf("clean report = %#v", report)
+	}
+	if len(fake.Sent()) != 0 {
+		t.Fatalf("check_style delivered %d", len(fake.Sent()))
+	}
+}
+
+// style_override is offered exactly on the tools that send.
+func TestStyleOverrideOnlyOnSendTools(t *testing.T) {
+	session, _ := connect(t)
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sends := []string{"send_email", "reply_to_message", "forward_message", "send_draft"}
+	for _, tool := range tools.Tools {
+		raw, _ := json.Marshal(tool.InputSchema)
+		has := strings.Contains(string(raw), `"style_override"`)
+		if want := slices.Contains(sends, tool.Name); has != want {
+			t.Errorf("%s: style_override in schema = %v, want %v", tool.Name, has, want)
+		}
+		if slices.Contains(sends, tool.Name) && (!strings.Contains(tool.Description, "em dash") || !strings.Contains(tool.Description, "check_style")) {
+			t.Errorf("%s description does not explain the style check: %q", tool.Name, tool.Description)
+		}
+	}
+	if instructions := session.InitializeResult().Instructions; !strings.Contains(instructions, "refused") || !strings.Contains(instructions, "check_style") {
+		t.Errorf("instructions do not explain style refusals: %q", instructions)
 	}
 }

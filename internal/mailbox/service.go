@@ -40,8 +40,9 @@ type Config struct {
 	Address   string
 	Allowlist *recipients.Allowlist
 	// StyleChecked lists Zach's own addresses (STYLE_CHECKED_RECIPIENTS).
-	// Mail to them gets a non-blocking style warning; it never affects
-	// delivery or the allowlist.
+	// Mail to them is refused for an em dash or a Gmail message id and
+	// warned about for other style findings (style.go). It never adds a
+	// recipient or touches the allowlist.
 	StyleChecked []string
 	// Gmail returns an authorized client for the mailbox.
 	Gmail func(context.Context) (*gmail.Service, error)

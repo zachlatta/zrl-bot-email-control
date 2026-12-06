@@ -2,7 +2,10 @@ package mailbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -13,44 +16,245 @@ import (
 	"strings"
 )
 
-// emDashWarning is returned, never raised, when an agent writes an em dash
-// in mail to one of Zach's own addresses (STYLE_CHECKED_RECIPIENTS).
-const emDashWarning = "Style: em dash in mail to Zach. Next time use a comma, colon or period."
+// Zach's writing rules for mail to his own addresses (STYLE_CHECKED_RECIPIENTS).
+// An em dash or a Gmail message id refuses the send until the agent rewrites
+// it or gives a style_override reason. Likely commit hashes, environment
+// variable names and home-directory paths can be false positives, so they
+// only warn: the mail is sent. Only what the agent wrote is checked, never
+// quoted or forwarded history the server added. None of this touches the
+// recipient gate.
 
-// emDash matches U+2014 and its HTML entities in any letter case.
-var emDash = regexp.MustCompile(`(?i)\x{2014}|&mdash;|&#0*8212;|&#x0*2014;`)
+// maxStyleExamples caps the examples listed per rule.
+const maxStyleExamples = 3
 
-func hasEmDash(value string) bool { return emDash.MatchString(value) }
-
-// styleWarnings checks the agent-written parts of a message (never quoted
-// or forwarded history the server added) when To or Cc includes a
-// style-checked address. It is advisory only: it does not change what is
-// sent and does not touch the recipient gate.
-func (s *Service) styleWarnings(to, cc []string, written ...string) []string {
-	checked := func(address string) bool {
-		return slices.ContainsFunc(s.cfg.StyleChecked, func(v string) bool { return strings.EqualFold(v, address) })
-	}
-	if !slices.ContainsFunc(slices.Concat(to, cc), checked) {
-		return nil
-	}
-	if slices.ContainsFunc(written, hasEmDash) {
-		return []string{emDashWarning}
-	}
-	return nil
+// StyleFinding is one rule broken in mail to Zach.
+type StyleFinding struct {
+	Rule     string   `json:"rule" jsonschema:"em_dash, gmail_message_id, commit_hash, env_var or home_path."`
+	Blocks   bool     `json:"blocks" jsonschema:"True if this refuses a send to Zach (unless style_override is given)."`
+	Count    int      `json:"count"`
+	Examples []string `json:"examples,omitempty" jsonschema:"Up to 3 matches; for em dashes, the words around each one."`
+	Fix      string   `json:"fix" jsonschema:"What to write instead."`
 }
 
-// draftStyleWarnings runs styleWarnings on a stored draft. The draft's
-// bytes are all there is, so the server-added quote is cut the way it was
-// added: the trailing "> " block with its attribution in the text part, and
-// everything from the gmail_quote block on in the HTML part. A reply's
-// subject is skipped too.
-func (s *Service) draftStyleWarnings(raw []byte) []string {
-	if len(s.cfg.StyleChecked) == 0 {
-		return nil
+type styleRule struct {
+	name, label, fix string
+	blocks           bool
+	// find returns every match in a visible text; an example to show for
+	// each comes back alongside.
+	find func(string) []string
+}
+
+var (
+	// emDash matches U+2014 and its HTML entities in any letter case.
+	emDash = regexp.MustCompile(`(?i)\x{2014}|&mdash;|&#0*8212;|&#x0*2014;`)
+	// hexRun is a whole word of lowercase hex digits.
+	hexRun = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	// envVar is an upper-case name with at least one underscore, such as
+	// ALLOWED_RECIPIENTS.
+	envVar = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
+	// homePath is ~/..., /home/<user>, /Users/<user> or $HOME, not inside a
+	// word or URL.
+	homePath = regexp.MustCompile(`(?:^|[^\w/.:~$-])(~/[^\s"'<>)\]]*|/(?:home|Users)/[\w.-]+[^\s"'<>)\]]*|\$HOME\b[^\s"'<>)\]]*)`)
+)
+
+// isGmailID reports whether a hex word is a Gmail message or thread id: 16
+// lowercase hex digits starting with 1, with at least one letter (an
+// all-digit number is more likely an order or account number).
+func isGmailID(word string) bool {
+	return len(word) == 16 && word[0] == '1' && strings.ContainsAny(word, "abcdef")
+}
+
+// isCommitHash reports whether a hex word looks like a git hash: letters and
+// digits mixed, so plain numbers and words like "deadbeef" do not count.
+func isCommitHash(word string) bool {
+	return !isGmailID(word) && strings.ContainsAny(word, "abcdef") && strings.ContainsAny(word, "0123456789")
+}
+
+func hexWords(keep func(string) bool) func(string) []string {
+	return func(text string) []string {
+		var out []string
+		for _, word := range hexRun.FindAllString(text, -1) {
+			if keep(word) {
+				out = append(out, word)
+			}
+		}
+		return out
 	}
+}
+
+var styleRules = []styleRule{
+	{name: "em_dash", label: "em dash", blocks: true,
+		fix: "use a comma, colon, period or parentheses instead",
+		find: func(text string) []string {
+			var out []string
+			for _, match := range emDash.FindAllStringIndex(text, -1) {
+				out = append(out, excerpt(text, match[0], match[1]))
+			}
+			return out
+		}},
+	{name: "gmail_message_id", label: "Gmail message id", blocks: true,
+		fix:  "Zach does not read ids; name the message instead (who sent it, the subject, the date)",
+		find: hexWords(isGmailID)},
+	{name: "commit_hash", label: "likely commit hash",
+		fix:  "say what changed instead",
+		find: hexWords(isCommitHash)},
+	{name: "env_var", label: "environment variable name",
+		fix:  "say what the setting does instead",
+		find: func(text string) []string { return envVar.FindAllString(text, -1) }},
+	{name: "home_path", label: "home-directory path",
+		fix: "say what the file is, or link to it, instead",
+		find: func(text string) []string {
+			var out []string
+			for _, match := range homePath.FindAllStringSubmatch(text, -1) {
+				out = append(out, strings.TrimRight(match[1], ".,;:!?"))
+			}
+			return out
+		}},
+}
+
+// excerpt returns the words around text[start:end] on one line.
+func excerpt(text string, start, end int) string {
+	before, after := []rune(text[:start]), []rune(text[end:])
+	const width = 15
+	if len(before) > width {
+		before = before[len(before)-width:]
+	}
+	if len(after) > width {
+		after = after[:width]
+	}
+	return strings.Join(strings.Fields(string(before)+text[start:end]+string(after)), " ")
+}
+
+// scanStyle checks plain-text parts as written and HTML parts as Zach sees
+// them: em dash entities in any case count, tags and attributes do not.
+func scanStyle(plain, htmlParts []string) []StyleFinding {
+	visible := slices.Clone(plain)
+	for _, part := range htmlParts {
+		visible = append(visible, htmlToText(emDash.ReplaceAllString(part, "—")))
+	}
+	var findings []StyleFinding
+	for _, rule := range styleRules {
+		finding := StyleFinding{Rule: rule.name, Blocks: rule.blocks, Fix: rule.fix}
+		// The text and HTML parts are usually the same words, so the count
+		// is the larger of the two, not their sum.
+		var plainCount, htmlCount int
+		for i, text := range visible {
+			for _, example := range rule.find(text) {
+				if i < len(plain) {
+					plainCount++
+				} else {
+					htmlCount++
+				}
+				if len(finding.Examples) < maxStyleExamples && !slices.Contains(finding.Examples, example) {
+					finding.Examples = append(finding.Examples, example)
+				}
+			}
+		}
+		finding.Count = max(plainCount, htmlCount)
+		if finding.Count > 0 {
+			findings = append(findings, finding)
+		}
+	}
+	return findings
+}
+
+func ruleLabel(name string) string {
+	for _, rule := range styleRules {
+		if rule.name == name {
+			return rule.label
+		}
+	}
+	return name
+}
+
+func describeFinding(finding StyleFinding) string {
+	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, finding.Fix)
+	if len(finding.Examples) > 0 {
+		quoted := make([]string, len(finding.Examples))
+		for i, example := range finding.Examples {
+			quoted[i] = fmt.Sprintf("%q", example)
+		}
+		line += " Found: " + strings.Join(quoted, ", ")
+	}
+	return line
+}
+
+// StyleError refuses a send to Zach that breaks his writing rules. Nothing
+// was sent; the agent rewrites and sends again.
+type StyleError struct {
+	Findings []StyleFinding
+}
+
+func (e *StyleError) Error() string { return refusalMessage(e.Findings) }
+
+func refusalMessage(findings []StyleFinding) string {
+	var message strings.Builder
+	message.WriteString("Not sent: mail to Zach must not contain an em dash or a Gmail message id. Rewrite these and send again:")
+	for _, finding := range findings {
+		if finding.Blocks {
+			message.WriteString("\n- " + describeFinding(finding))
+		}
+	}
+	if slices.ContainsFunc(findings, func(f StyleFinding) bool { return !f.Blocks }) {
+		message.WriteString("\nAlso rewrite these unless Zach needs them (on their own they do not block):")
+		for _, finding := range findings {
+			if !finding.Blocks {
+				message.WriteString("\n- " + describeFinding(finding))
+			}
+		}
+	}
+	message.WriteString("\nCall check_style to check a rewrite without sending. Only if Zach asked for this (for example he asked for the message ids), send again with style_override set to the reason.")
+	return message.String()
+}
+
+// styleWarning describes a finding in a mail that was sent.
+func styleWarning(finding StyleFinding, override string) string {
+	examples := ""
+	if len(finding.Examples) > 0 && finding.Rule != "em_dash" {
+		examples = " (" + strings.Join(finding.Examples, ", ") + ")"
+	}
+	if finding.Blocks {
+		return fmt.Sprintf("Style: %s in mail to Zach%s, sent because of style_override %q.", ruleLabel(finding.Rule), examples, override)
+	}
+	return fmt.Sprintf("Style: %s in mail to Zach%s. Sent anyway; do not resend. Unless Zach needs it, %s.", ruleLabel(finding.Rule), examples, finding.Fix)
+}
+
+// styleChecked reports whether To or Cc includes one of Zach's addresses.
+// Bcc does not count.
+func (s *Service) styleChecked(to, cc []string) bool {
+	return slices.ContainsFunc(slices.Concat(to, cc), func(address string) bool {
+		return slices.ContainsFunc(s.cfg.StyleChecked, func(v string) bool { return strings.EqualFold(v, address) })
+	})
+}
+
+// checkStyle runs Zach's writing rules on what the agent wrote when To or
+// Cc includes one of his addresses. It returns a *StyleError when the mail
+// must not be sent, and otherwise the warnings to return with the result.
+func (s *Service) checkStyle(to, cc []string, override string, plain, htmlParts []string) ([]string, error) {
+	if !s.styleChecked(to, cc) {
+		return nil, nil
+	}
+	findings := scanStyle(plain, htmlParts)
+	override = strings.TrimSpace(override)
+	if override == "" && slices.ContainsFunc(findings, func(f StyleFinding) bool { return f.Blocks }) {
+		return nil, &StyleError{Findings: findings}
+	}
+	var warnings []string
+	for _, finding := range findings {
+		warnings = append(warnings, styleWarning(finding, override))
+	}
+	return warnings, nil
+}
+
+// draftWritten reads a stored draft's recipients and the parts the agent
+// wrote. The draft's bytes are all there is, so the server-added quote is
+// cut the way it was added: the trailing "> " block with its attribution in
+// the text part, and everything from the gmail_quote block on in the HTML
+// part. A reply's subject ("Re: " plus the original's) is skipped too.
+func draftWritten(raw []byte) (to, cc, plain, htmlParts []string, err error) {
 	message, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
-		return nil
+		return nil, nil, nil, nil, fmt.Errorf("read draft: %w", err)
 	}
 	text, htmlBody := bodyParts(message.Header.Get("Content-Type"), message.Header.Get("Content-Transfer-Encoding"), message.Body)
 	text, _ = trimQuoted(text)
@@ -60,13 +264,95 @@ func (s *Service) draftStyleWarnings(raw []byte) []string {
 	if index := strings.Index(strings.ToLower(htmlBody), `<div class="gmail_quote"`); index >= 0 {
 		htmlBody = htmlBody[:index]
 	}
-	// A reply's subject is "Re: " plus the original's, which the agent did
-	// not write.
 	subject := decodeHeader(message.Header.Get("Subject"))
 	if message.Header.Get("In-Reply-To") != "" {
 		subject = ""
 	}
-	return s.styleWarnings(addressesOf(message.Header.Get("To")), addressesOf(message.Header.Get("Cc")), subject, text, htmlBody)
+	return addressesOf(message.Header.Get("To")), addressesOf(message.Header.Get("Cc")), []string{subject, text}, []string{htmlBody}, nil
+}
+
+// draftStyle runs checkStyle on a stored draft.
+func (s *Service) draftStyle(raw []byte, override string) ([]string, error) {
+	if len(s.cfg.StyleChecked) == 0 {
+		return nil, nil
+	}
+	to, cc, plain, htmlParts, err := draftWritten(raw)
+	if err != nil {
+		// The gate reads the same bytes and refuses what it cannot parse.
+		return nil, nil
+	}
+	return s.checkStyle(to, cc, override, plain, htmlParts)
+}
+
+// CheckStyleInput is a message to check against Zach's writing rules
+// without sending it.
+type CheckStyleInput struct {
+	To      []string `json:"to,omitempty" jsonschema:"Recipients you will send to. Omit to check as mail to Zach (for example a reply to him)."`
+	Cc      []string `json:"cc,omitempty"`
+	Subject string   `json:"subject,omitempty"`
+	Text    string   `json:"text,omitempty" jsonschema:"Plain-text body, or the note of a reply or forward."`
+	HTML    string   `json:"html,omitempty"`
+	DraftID string   `json:"draft_id,omitempty" jsonschema:"Check a stored draft exactly as send_draft would, instead of to/cc/subject/text/html."`
+}
+
+// StyleReport is what check_style found.
+type StyleReport struct {
+	AppliesToZach bool           `json:"applies_to_zach" jsonschema:"The mail goes to Zach (To or Cc), so the rules apply when it is sent."`
+	WouldRefuse   bool           `json:"would_refuse" jsonschema:"Sending this as is would be refused."`
+	Findings      []StyleFinding `json:"findings,omitempty"`
+	Message       string         `json:"message"`
+}
+
+// CheckStyle returns the findings a send of input would get, without
+// sending anything.
+func (s *Service) CheckStyle(ctx context.Context, input CheckStyleInput) (StyleReport, error) {
+	to, cc := input.To, input.Cc
+	plain, htmlParts := []string{input.Subject, input.Text}, []string{input.HTML}
+	if input.DraftID != "" {
+		if len(to)+len(cc) > 0 || input.Subject != "" || input.Text != "" || input.HTML != "" {
+			return StyleReport{}, errors.New("give either draft_id or to/cc/subject/text/html, not both")
+		}
+		service, err := s.gmail(ctx)
+		if err != nil {
+			return StyleReport{}, err
+		}
+		draft, err := service.Users.Drafts.Get("me", input.DraftID).Format("raw").Context(ctx).Do()
+		if err != nil {
+			return StyleReport{}, err
+		}
+		if draft.Message == nil || draft.Message.Raw == "" {
+			return StyleReport{}, fmt.Errorf("draft %s has no content", input.DraftID)
+		}
+		raw, err := decodeBase64URL(draft.Message.Raw)
+		if err != nil {
+			return StyleReport{}, fmt.Errorf("decode draft: %w", err)
+		}
+		if to, cc, plain, htmlParts, err = draftWritten(raw); err != nil {
+			return StyleReport{}, err
+		}
+	}
+	report := StyleReport{Findings: scanStyle(plain, htmlParts)}
+	report.AppliesToZach = len(s.cfg.StyleChecked) > 0 && (len(to)+len(cc) == 0 || s.styleChecked(to, cc))
+	report.WouldRefuse = report.AppliesToZach && slices.ContainsFunc(report.Findings, func(f StyleFinding) bool { return f.Blocks })
+	switch {
+	case report.WouldRefuse:
+		report.Message = refusalMessage(report.Findings)
+	case len(report.Findings) == 0:
+		report.Message = "No style problems found."
+	case !report.AppliesToZach:
+		report.Message = "Not mail to Zach, so nothing here blocks or warns when sent. Found: " + describeAll(report.Findings)
+	default:
+		report.Message = "Would be sent with warnings. Unless Zach needs them, rewrite: " + describeAll(report.Findings)
+	}
+	return report, nil
+}
+
+func describeAll(findings []StyleFinding) string {
+	lines := make([]string, len(findings))
+	for i, finding := range findings {
+		lines[i] = describeFinding(finding)
+	}
+	return strings.Join(lines, " ")
 }
 
 // bodyParts returns the first text/plain and text/html bodies that are not

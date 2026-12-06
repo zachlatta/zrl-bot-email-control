@@ -506,7 +506,7 @@ func TestDraftsAreGatedAndSendThroughTheGate(t *testing.T) {
 
 	// Someone edits the draft in the Gmail UI to add an outside recipient.
 	fake.SetDraftRaw(draft.ID, "To: zach@hackclub.com\nBcc: someone@example.com\nSubject: sneaky\n\nbody\n")
-	_, err = service.SendDraft(ctx, draft.ID)
+	_, err = service.SendDraft(ctx, draft.ID, "")
 	if !errors.Is(err, recipients.ErrRecipientNotAllowed) || len(fake.Sent()) != 0 {
 		t.Fatalf("edited draft to stranger: err=%v sent=%d", err, len(fake.Sent()))
 	}
@@ -515,7 +515,7 @@ func TestDraftsAreGatedAndSendThroughTheGate(t *testing.T) {
 	}
 
 	fake.SetDraftRaw(draft.ID, "To: zach@hackclub.com\nSubject: fine\n\nbody\n")
-	sent, err := service.SendDraft(ctx, draft.ID)
+	sent, err := service.SendDraft(ctx, draft.ID, "")
 	if err != nil {
 		t.Fatalf("SendDraft: %v", err)
 	}
@@ -854,7 +854,7 @@ func TestSendResultsListRecipients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromDraft, err := service.SendDraft(t.Context(), draft.ID)
+	fromDraft, err := service.SendDraft(t.Context(), draft.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

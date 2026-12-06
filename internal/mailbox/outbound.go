@@ -41,6 +41,8 @@ type Outgoing struct {
 	HTML        string            `json:"html,omitempty" jsonschema:"HTML body. Sent with a plain-text alternative: text, or text made from this HTML."`
 	Attachments []AttachmentInput `json:"attachments,omitempty"`
 	ThreadID    string            `json:"thread_id,omitempty" jsonschema:"Optional Gmail thread ID to file the message into."`
+	// StyleOverride is set by send_email only; drafts are checked when sent.
+	StyleOverride string `json:"-"`
 
 	inReplyTo  string
 	references string
@@ -60,9 +62,9 @@ type SendResult struct {
 	// ArchiveError reports a failed archive_thread. The message was still
 	// sent, so it is not an error: failing the call would invite a resend.
 	ArchiveError string `json:"archive_error,omitempty" jsonschema:"The reply WAS sent, but archiving the thread failed; do not resend, archive it with modify_thread_labels."`
-	// Warnings are advisory notes on what the agent wrote, such as the em
-	// dash style check. The message was sent unchanged.
-	Warnings []string `json:"warnings,omitempty" jsonschema:"Advisory notes on what you wrote. The message WAS sent; do not resend. Apply them next time."`
+	// Warnings are style findings that did not stop the send (see
+	// style.go). The message was sent unchanged.
+	Warnings []string `json:"warnings,omitempty" jsonschema:"Style findings that did not block the send. The message WAS sent; do not resend."`
 }
 
 // sendResult describes sent from the raw bytes that were gated and delivered.
@@ -193,7 +195,10 @@ func (s *Service) Send(ctx context.Context, outgoing Outgoing) (SendResult, erro
 		return SendResult{}, err
 	}
 	outgoing.ThreadID = threadID
-	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, outgoing.Subject, outgoing.Text, outgoing.HTML)
+	warnings, err := s.checkStyle(outgoing.To, outgoing.Cc, outgoing.StyleOverride, []string{outgoing.Subject, outgoing.Text}, []string{outgoing.HTML})
+	if err != nil {
+		return SendResult{}, err
+	}
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return SendResult{}, err
@@ -225,6 +230,8 @@ type ReplyInput struct {
 	SaveAsDraftOnly bool              `json:"-"`
 	// ArchiveThread is set by reply_to_message only; drafts never archive.
 	ArchiveThread bool `json:"-"`
+	// StyleOverride is set by reply_to_message only.
+	StyleOverride string `json:"-"`
 }
 
 // Reply sends a threaded reply.
@@ -237,8 +244,14 @@ func (s *Service) Reply(ctx context.Context, input ReplyInput) (SendResult, erro
 	if err != nil {
 		return SendResult{}, err
 	}
+	if err := s.precheck(outgoing.To, outgoing.Cc, outgoing.Bcc); err != nil {
+		return SendResult{}, err
+	}
 	// The subject and quote are the server's; only the agent's body counts.
-	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, input.Text, input.HTML)
+	warnings, err := s.checkStyle(outgoing.To, outgoing.Cc, input.StyleOverride, []string{input.Text}, []string{input.HTML})
+	if err != nil {
+		return SendResult{}, err
+	}
 	raw, err := s.compose(ctx, service, outgoing)
 	if err != nil {
 		return SendResult{}, err
@@ -333,6 +346,8 @@ type ForwardInput struct {
 	HTML               string            `json:"html,omitempty" jsonschema:"Optional HTML note; the text note is made from it when text is omitted."`
 	ExcludeAttachments bool              `json:"exclude_attachments,omitempty" jsonschema:"Do not include the original attachments."`
 	Attachments        []AttachmentInput `json:"attachments,omitempty" jsonschema:"Extra attachments to add."`
+	// StyleOverride is set by forward_message only.
+	StyleOverride string `json:"-"`
 }
 
 // Forward forwards a message (with its attachments by default).
@@ -385,7 +400,10 @@ func (s *Service) Forward(ctx context.Context, input ForwardInput) (SendResult, 
 	}
 	outgoing.Attachments = append(outgoing.Attachments, input.Attachments...)
 	// Only the agent's note counts; the forwarded original is not theirs.
-	warnings := s.styleWarnings(outgoing.To, outgoing.Cc, input.Text, input.HTML)
+	warnings, err := s.checkStyle(outgoing.To, outgoing.Cc, input.StyleOverride, []string{input.Text}, []string{input.HTML})
+	if err != nil {
+		return SendResult{}, err
+	}
 	raw, err := s.compose(ctx, service, outgoing)
 	if err != nil {
 		return SendResult{}, err
@@ -519,11 +537,12 @@ func (s *Service) GetDraft(ctx context.Context, id string) (Draft, error) {
 	return out, nil
 }
 
-// SendDraft sends a draft's current content. It does not call drafts.send:
+// SendDraft sends a draft's current content, unless it breaks Zach's
+// writing rules and styleOverride is empty. It does not call drafts.send:
 // it fetches the raw bytes, gates them, sends that exact copy with
 // messages.send, and then deletes the draft. Whatever Gmail delivers is
 // therefore precisely what was checked.
-func (s *Service) SendDraft(ctx context.Context, id string) (SendResult, error) {
+func (s *Service) SendDraft(ctx context.Context, id, styleOverride string) (SendResult, error) {
 	service, err := s.gmail(ctx)
 	if err != nil {
 		return SendResult{}, err
@@ -539,7 +558,10 @@ func (s *Service) SendDraft(ctx context.Context, id string) (SendResult, error) 
 	if err != nil {
 		return SendResult{}, fmt.Errorf("decode draft: %w", err)
 	}
-	warnings := s.draftStyleWarnings(raw)
+	warnings, err := s.draftStyle(raw, styleOverride)
+	if err != nil {
+		return SendResult{}, err
+	}
 	sent, err := s.deliver(ctx, service, raw, draft.Message.ThreadId)
 	if err != nil {
 		return SendResult{}, err

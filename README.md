@@ -43,7 +43,7 @@ When `ALLOWED_RECIPIENTS` is empty, all sending is disabled.
 | Area | Tools |
 | --- | --- |
 | Read | `get_mailbox_info`, `search_messages`, `search_threads`, `get_message`, `get_thread`, `get_attachment` (images also come back as image content) |
-| Send | `send_email`, `reply_to_message`, `forward_message` |
+| Send | `send_email`, `reply_to_message`, `forward_message`, `check_style` (checks without sending) |
 | Drafts | `create_draft`, `create_reply_draft`, `update_draft`, `list_drafts`, `get_draft`, `send_draft`, `delete_draft` |
 | Organize | `modify_message_labels`, `modify_thread_labels`, `archive_messages`, `mark_read`, `mark_unread`, `trash_messages`, `untrash_messages`, `trash_thread`, `untrash_thread`, `delete_messages_permanently` |
 | Labels and filters | `list_labels`, `create_label`, `update_label`, `delete_label`, `list_filters`, `create_filter`, `delete_filter` |
@@ -86,16 +86,32 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
   `get_message` also takes `id` as an alias of `message_id` (if both are given they must agree).
   A warehouse-style `account|id` is refused with a message to pass the bare Gmail ID from this
   mailbox's search results.
-- **Em dash style warning.** When the To or Cc of a sent message includes an address in
-  `STYLE_CHECKED_RECIPIENTS` (Zach's own addresses), and the agent-written subject, `text` or
-  `html` contains an em dash (U+2014, `&mdash;`, `&#8212;` or `&#x2014;`, any case), the result
-  of `send_email`, `reply_to_message`, `forward_message` or `send_draft` carries
-  `"warnings": ["Style: em dash in mail to Zach. Next time use a comma, colon or period."]`.
-  The mail is still sent, unchanged; the warning is never an error. Quoted history and
-  forwarded originals added by the server do not count, nor do reply subjects (`Re: ...`).
-  For `send_draft`, the draft's server-added quote (the trailing `> ` block and the
-  `gmail_quote` HTML block) is cut before checking. Mail to other recipients is not checked.
-  Bcc does not trigger the check.
+- **Zach's writing rules.** When the To or Cc of a message includes an address in
+  `STYLE_CHECKED_RECIPIENTS` (Zach's own addresses), `send_email`, `reply_to_message`,
+  `forward_message` and `send_draft` check what the agent wrote: the subject (not a reply's
+  `Re: ...`), `text`, and `html` as Zach sees it (tags and attributes do not count).
+  - **Refused**, nothing sent: an em dash (U+2014, `&mdash;`, `&#8212;` or `&#x2014;`, any
+    case) or a Gmail message or thread id (a word of 16 lowercase hex digits that starts with
+    `1` and has a letter). The error starts `Not sent:` and lists each finding with a count,
+    up to three examples (for em dashes, the words around each one) and what to write
+    instead. The agent rewrites and sends again.
+  - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
+    (7 to 40 lowercase hex digits mixing letters and digits), an environment variable name
+    (`UPPER_CASE` with an underscore) and a home-directory path (`~/`, `/home/<user>`,
+    `/Users/<user>`, `$HOME`). The result carries `"warnings": ["Style: ... Sent anyway; do
+    not resend. ..."]`.
+  - **`style_override`** on the four sending tools takes a short reason, for when Zach asked
+    for what is refused (for example he asked for the message ids). The mail is then sent,
+    and each refused finding comes back as a warning that quotes the reason. A blank reason
+    does not count. It never affects the allowlist.
+  - **`check_style`** returns the same findings without sending. Pass `to`/`cc` (omit them to
+    check as mail to Zach, as for a reply to him), `subject`, `text` and `html`, or a
+    `draft_id` to check a stored draft as `send_draft` would. It returns `applies_to_zach`,
+    `would_refuse`, `findings` and a `message`.
+  - Quoted history and forwarded originals added by the server never count. For
+    `send_draft`, the draft's server-added quote (the trailing `> ` block and the
+    `gmail_quote` HTML block) is cut before checking. Mail to other recipients is not
+    checked, and Bcc does not trigger the check.
 - `send_email` takes `reply_to` (allowlisted addresses). To file a note quietly in the bot's own
   inbox, send it to the bot (put the bot's address in `ALLOWED_RECIPIENTS`) with `reply_to` set to
   the human: nobody is notified, and a later `reply_to_message` on it reaches the human.
@@ -138,7 +154,7 @@ Clients, hashed codes and tokens, and the Google token are stored in `DATA_DIR/s
 | --- | --- | --- |
 | `MCP_SECRET` | required, 24 or more characters | Admin login and approval of MCP clients |
 | `ALLOWED_RECIPIENTS` | empty (sending disabled) | Comma-separated bare addresses the bot may send to |
-| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail gets the em dash style warning. Advisory only; it never blocks a send and does not affect the allowlist |
+| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash or a Gmail message id, warned for other findings (see MCP tools). Does not affect the allowlist |
 | `MAILBOX_ADDRESS` | `zrl-bot@hackclub.com` | The only Google account the server will use |
 | `PUBLIC_URL` | `http://<ADDR>` | Public origin; must be HTTPS unless loopback |
 | `ADDR` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address |
