@@ -333,16 +333,9 @@ func (s *Service) CheckStyle(ctx context.Context, input CheckStyleInput) (StyleR
 		if err != nil {
 			return StyleReport{}, err
 		}
-		draft, err := service.Users.Drafts.Get("me", input.DraftID).Format("raw").Context(ctx).Do()
+		raw, _, err := rawDraft(ctx, service, input.DraftID)
 		if err != nil {
 			return StyleReport{}, err
-		}
-		if draft.Message == nil || draft.Message.Raw == "" {
-			return StyleReport{}, fmt.Errorf("draft %s has no content", input.DraftID)
-		}
-		raw, err := decodeBase64URL(draft.Message.Raw)
-		if err != nil {
-			return StyleReport{}, fmt.Errorf("decode draft: %w", err)
 		}
 		if to, cc, plain, htmlParts, err = draftWritten(raw); err != nil {
 			return StyleReport{}, err

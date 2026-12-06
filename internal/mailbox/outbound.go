@@ -547,22 +547,15 @@ func (s *Service) SendDraft(ctx context.Context, id, styleOverride string) (Send
 	if err != nil {
 		return SendResult{}, err
 	}
-	draft, err := service.Users.Drafts.Get("me", id).Format("raw").Context(ctx).Do()
+	raw, threadID, err := rawDraft(ctx, service, id)
 	if err != nil {
 		return SendResult{}, err
-	}
-	if draft.Message == nil || draft.Message.Raw == "" {
-		return SendResult{}, fmt.Errorf("draft %s has no content", id)
-	}
-	raw, err := decodeBase64URL(draft.Message.Raw)
-	if err != nil {
-		return SendResult{}, fmt.Errorf("decode draft: %w", err)
 	}
 	warnings, err := s.draftStyle(raw, styleOverride)
 	if err != nil {
 		return SendResult{}, err
 	}
-	sent, err := s.deliver(ctx, service, raw, draft.Message.ThreadId)
+	sent, err := s.deliver(ctx, service, raw, threadID)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -572,6 +565,22 @@ func (s *Service) SendDraft(ctx context.Context, id, styleOverride string) (Send
 	result := sendResult(sent, raw)
 	result.Warnings = warnings
 	return result, nil
+}
+
+// rawDraft returns a stored draft's exact bytes and its thread ID.
+func rawDraft(ctx context.Context, service *gmail.Service, id string) ([]byte, string, error) {
+	draft, err := service.Users.Drafts.Get("me", id).Format("raw").Context(ctx).Do()
+	if err != nil {
+		return nil, "", err
+	}
+	if draft.Message == nil || draft.Message.Raw == "" {
+		return nil, "", fmt.Errorf("draft %s has no content", id)
+	}
+	raw, err := decodeBase64URL(draft.Message.Raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("decode draft: %w", err)
+	}
+	return raw, draft.Message.ThreadId, nil
 }
 
 func (s *Service) DeleteDraft(ctx context.Context, id string) error {
