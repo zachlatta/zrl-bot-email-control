@@ -72,7 +72,7 @@ type GetThreadInput struct {
 }
 
 // styleHelp ends the description of every tool that sends.
-const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. Call check_style first to avoid this. Set style_override only if Zach asked for it. Likely commit hashes, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
+const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. Call check_style first to avoid this. Set style_override only if Zach asked for it. Likely commit hashes or other hex ids, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
 
 type SendEmailInput struct {
 	mailbox.Outgoing
@@ -145,7 +145,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			"Anything else is rejected before it reaches Gmail; do not try to work around it. "+
 			"Message and thread IDs come from search_messages / search_threads: pass them bare (a leading \"message:\" or \"thread:\" is ignored; warehouse \"account|id\" forms are refused). "+
 			"Mail to Zach's own addresses must follow his writing rules: a send whose text contains an em dash or a Gmail message id is refused (nothing is sent) with what to rewrite; rewrite it and send again. "+
-			"Use check_style to check a message before sending. A send result may carry warnings (likely commit hashes, environment variable names, home-directory paths): the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
+			"Use check_style to check a message before sending. A send result may carry warnings (likely commit hashes or other hex ids, environment variable names, home-directory paths): the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
 			service.Address(), allowed),
 	})
 	closed := false
@@ -208,7 +208,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			input.ForwardInput.StyleOverride = input.StyleOverride
 			return service.Forward(ctx, input.ForwardInput)
 		})
-	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id) or warn about (likely commit hash, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
+	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id) or warn about (likely commit hash or other hex id, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
 		service.CheckStyle)
 
 	add(server, "create_draft", "Save a new draft without sending it. Recipients must be allowlisted.", mutating,

@@ -96,10 +96,13 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     up to three examples (for em dashes, the words around each one) and what to write
     instead. The agent rewrites and sends again.
   - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
-    (7 to 40 lowercase hex digits mixing letters and digits), an environment variable name
-    (`UPPER_CASE` with an underscore) and a home-directory path (`~/`, `/home/<user>`,
-    `/Users/<user>`, `$HOME`). The result carries `"warnings": ["Style: ... Sent anyway; do
-    not resend. ..."]`.
+    or other hex id (7 to 40 lowercase hex digits mixing letters and digits), an environment variable name
+    (`UPPER_CASE` with an underscore, each part starting with a letter) and a home-directory
+    path (`~/`, `/home/<user>`, `/Users/<user>`, `$HOME`). The result carries
+    `"warnings": ["Style: ... Sent anyway; do not resend. ..."]`.
+  - Ids, hashes, names and paths inside a URL (`https://...`, `mailto:`, `www.`, or a host name
+    with a path such as `linkedin.com/in/...`) or a UUID
+    do not count: links are for clicking, and full URLs are wanted.
   - **`style_override`** on the four sending tools takes a short reason, for when Zach asked
     for what is refused (for example he asked for the message ids). The mail is then sent,
     and each refused finding comes back as a warning that quotes the reason. A blank reason

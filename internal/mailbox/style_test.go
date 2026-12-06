@@ -127,8 +127,8 @@ func TestStyleRefusesGmailMessageIDToZach(t *testing.T) {
 		"text":           {"Hi", "Replied to " + gmailID + " already.", ""},
 		"text prefixed":  {"Hi", "See message:" + gmailID + ".", ""},
 		"html":           {"Hi", "", "<p>Replied to <code>" + gmailID + "</code>.</p>"},
-		"gmail link":     {"Hi", "https://mail.google.com/mail/u/0/#inbox/" + gmailID, ""},
 		"thread id line": {"Hi", "thread_id: 18c0ffee12345678", ""},
+		"next to a link": {"Hi", "Gmail " + gmailID + " (https://example.com/a).", ""},
 	}
 	for body, parts := range bodies {
 		for path, send := range zachSends(t, parts[0], parts[1], parts[2]) {
@@ -220,7 +220,7 @@ func TestStyleWarnsAndSends(t *testing.T) {
 }
 
 func TestStyleCleanMailSendsWithoutWarnings(t *testing.T) {
-	for path, send := range zachSends(t, "Hi - there", "Done, shipped. a–b ranges use en dashes. Call 555-0100. Order 1234567890123456. #a1b2c3 is a color. Decade, facade, deadbeef.", "<p style=\"color:#1a2b3c4d\">Done, shipped.</p>") {
+	for path, send := range zachSends(t, "Hi - there", "Done, shipped. a–b ranges use en dashes. Call 555-0100. Order 1234567890123456. #a1b2c3 is a color. Decade, facade, deadbeef. Thread: https://mail.google.com/mail/u/0/#all/"+gmailID+" and https://files.example.com/123e4567-e89b-12d3-a456-426614174000/x.pdf", "<p style=\"color:#1a2b3c4d\">Done, shipped.</p>") {
 		t.Run(path, func(t *testing.T) {
 			service, fake := styleService(t)
 			result, err := send(service, fake, "")
@@ -425,6 +425,23 @@ func TestStylePatterns(t *testing.T) {
 
 		"~/dev": "home_path", "(~/x)": "home_path", "/home/alice/dev": "home_path", "/Users/alice": "home_path", "$HOME/x": "home_path",
 		"a~/b": "", "/home": "", "https://example.com/home/page": "",
+
+		// Links are for clicking, not reading: ids, hashes and paths inside a
+		// URL do not count, nor do UUIDs or photo names.
+		"(https://mail.google.com/mail/u/0/#all/" + gmailID + ")":                   "",
+		"https://files.example.com/123e4567-e89b-12d3-a456-426614174000/index.html": "",
+		"https://github.com/x/y/commit/4f2a9c1":                                     "",
+		"<https://example.com/?KEY_NAME=1>":                                         "",
+		"file:///home/alice/x.pdf":                                                  "",
+		"mailto:someone@example.com?subject=4f2a9c1":                                "",
+		"www.example.com/4f2a9c1":                                                   "",
+		"item ID 00000000-0000-4000-8000-000000000001":                              "",
+		"PXL_20260101_120000000.jpg":                                                "",
+		"linkedin.com/in/someone-12ab34cd":                                          "",
+		"(files.example.co.uk/a/4f2a9c1)":                                           "",
+		"version 1.2/4f2a9c1":                                                       "commit_hash",
+		"README.md says 4f2a9c1":                                                    "commit_hash",
+		"see https://example.com/a and 4f2a9c1":                                     "commit_hash",
 	} {
 		var rules []string
 		for _, finding := range scanStyle([]string{value}, nil) {

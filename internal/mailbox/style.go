@@ -50,8 +50,16 @@ var (
 	// hexRun is a whole word of lowercase hex digits.
 	hexRun = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
 	// envVar is an upper-case name with at least one underscore, such as
-	// ALLOWED_RECIPIENTS.
-	envVar = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
+	// ALLOWED_RECIPIENTS. Every part starts with a letter, so photo names
+	// such as PXL_20260101_120000000 do not count.
+	envVar = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z][A-Z0-9]*)+\b`)
+	// link is a URL. Links are for clicking, not reading, so ids, hashes
+	// and paths inside one do not count (the bot is asked for full URLs).
+	// A host name with a path, such as linkedin.com/in/name, is a link too.
+	link = regexp.MustCompile(`(?i)\b(?:[a-z][a-z0-9+.-]*://|mailto:|www\.|(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|app|co|uk|edu|gov|me|ai)/)[^\s<>"'` + "`" + `]*`)
+	// uuid is a UUID, such as a file or run id. Its parts are not commit
+	// hashes.
+	uuid = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	// homePath is ~/..., /home/<user>, /Users/<user> or $HOME, not inside a
 	// word or URL.
 	homePath = regexp.MustCompile(`(?:^|[^\w/.:~$-])(~/[^\s"'<>)\]]*|/(?:home|Users)/[\w.-]+[^\s"'<>)\]]*|\$HOME\b[^\s"'<>)\]]*)`)
@@ -95,8 +103,8 @@ var styleRules = []styleRule{
 	{name: "gmail_message_id", label: "Gmail message id", blocks: true,
 		fix:  "Zach does not read ids; name the message instead (who sent it, the subject, the date)",
 		find: hexWords(isGmailID)},
-	{name: "commit_hash", label: "likely commit hash",
-		fix:  "say what changed instead",
+	{name: "commit_hash", label: "likely commit hash or hex id",
+		fix:  "say in words what changed or what it is",
 		find: hexWords(isCommitHash)},
 	{name: "env_var", label: "environment variable name",
 		fix:  "say what the setting does instead",
@@ -132,13 +140,22 @@ func scanStyle(plain, htmlParts []string) []StyleFinding {
 	for _, part := range htmlParts {
 		visible = append(visible, htmlToText(emDash.ReplaceAllString(part, "—")))
 	}
+	// Every rule but the em dash reads prose only: links and UUIDs out.
+	prose := make([]string, len(visible))
+	for i, text := range visible {
+		prose[i] = uuid.ReplaceAllString(link.ReplaceAllString(text, " "), " ")
+	}
 	var findings []StyleFinding
 	for _, rule := range styleRules {
+		texts := prose
+		if rule.name == "em_dash" {
+			texts = visible
+		}
 		finding := StyleFinding{Rule: rule.name, Blocks: rule.blocks, Fix: rule.fix}
 		// The text and HTML parts are usually the same words, so the count
 		// is the larger of the two, not their sum.
 		var plainCount, htmlCount int
-		for i, text := range visible {
+		for i, text := range texts {
 			for _, example := range rule.find(text) {
 				if i < len(plain) {
 					plainCount++
