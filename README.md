@@ -96,13 +96,13 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     an anti-bot gate (CAPTCHA, reCAPTCHA, hCaptcha, "I am human", "verify you are human", bot
     check, anti-bot, verification checkpoint, Cloudflare challenge) and hands the step back to
     Zach ("complete ... yourself", "finish the order yourself", "you can complete", "finish it
-    here", "Buy Now directly", "place the order yourself", "I could not finish placing", "I was not able to submit", "To
-    finish placing the order, ...", "open it yourself to pass ..."), in any case. A bot check named
-    as got past ("solved the CAPTCHA") does not count. Its refusal says to hand that step to a
-    claude/claude-opus-5-5 worker with the openai-computer-use skill, and to send again with
-    `style_override` naming what that worker tried only if it also failed. The error starts
-    `Not sent:` and lists each finding with a count,
-    up to three examples (for em dashes, the words around each one) and what to write
+    here", "Buy Now directly", "place the order yourself", "I could not finish placing", "I was
+    not able to submit", "To finish placing the order, ...", "open it yourself to pass ..."),
+    in any case. A bot check named as got past ("solved the CAPTCHA") does not count. Its
+    refusal says to hand that step to a claude/claude-opus-5-5 worker with the
+    openai-computer-use skill, and to send again with `style_override` naming what that worker
+    tried only if it also failed. The error starts `Not sent:` and lists each finding with a
+    count, up to three examples (for em dashes, the words around each one) and what to write
     instead. The agent rewrites and sends again.
   - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
     or other hex id (7 to 40 lowercase hex digits mixing letters and digits), an environment variable name
@@ -114,9 +114,9 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     do not count: links are for clicking, and full URLs are wanted.
   - **`style_override`** on the four sending tools takes a short reason, for when Zach asked
     for what is refused (for example he asked for the message ids), or when the computer-use
-    worker also failed a bot check. The mail is then sent,
-    and each refused finding comes back as a warning that quotes the reason. A blank reason
-    does not count. It never affects the allowlist.
+    worker also failed a bot check. The mail is then sent, and each refused finding comes back
+    as a warning that quotes the reason. A blank reason does not count. It never affects the
+    allowlist.
   - **`check_style`** returns the same findings without sending. Pass `to`/`cc` (omit them to
     check as mail to Zach, as for a reply to him), `subject`, `text` and `html`, or a
     `draft_id` to check a stored draft as `send_draft` would. It returns `applies_to_zach`,
