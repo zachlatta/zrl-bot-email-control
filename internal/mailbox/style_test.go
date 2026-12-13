@@ -525,6 +525,9 @@ func TestStyleCheckpointHandoffPatterns(t *testing.T) {
 		`Stopped at an "I am human" anti-bot page. To finish placing the order, open your cart (https://example.com/cart), complete the verification, and check out.`: true,
 		`Stopped at an anti-bot page. To finish the purchase, open your cart.`:                                                                                        true,
 		`Account creation is gated by a Cloudflare challenge. Or open https://example.com/signup yourself to pass Cloudflare.`:                                        true,
+		// The 2026-11-30 complaint form mail, reworded.
+		"I was not able to submit the web form myself because it is gated by a reCAPTCHA. To file it, open the form below.": true,
+		"I could not complete the CAPTCHA, so the worker took over and placed the order.":                                   false,
 		// A skill review that only talks about CAPTCHA rules.
 		"The CAPTCHA section is untouched for you to rewrite yourself. Section: CAPTCHAs: solve them yourself.": false,
 		// A report about the 2026-12-13 handoff, reworded, hands nothing back.

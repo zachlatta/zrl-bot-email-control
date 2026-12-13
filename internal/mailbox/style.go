@@ -74,7 +74,7 @@ var (
 	// negated ends text that negates the word after it ("never solved").
 	negated = regexp.MustCompile(`(?i)(?:\bnever|\bnot|n['’]t)\s*$`)
 	// handoff hands the step back to Zach.
-	handoff = regexp.MustCompile(`(?i)\bcomplete\b[^.!?\n]{0,80}\byourself\b|\bfinish (?:it|(?:the|your) \w+) yourself\b|\byou can (?:complete|finish)\b|\bfinish it here\b|\bbuy now directly\b|\bplace (?:the|your) order yourself\b|\bI (?:could not|couldn['’]t|was unable to|wasn['’]t able to) finish placing\b|(?:^|[.!?]\s+)to finish (?:placing|the (?:order|purchase|checkout|booking|form))\b|\byourself to (?:pass|solve|clear|get past)\b`)
+	handoff = regexp.MustCompile(`(?i)\bcomplete\b[^.!?\n]{0,80}\byourself\b|\bfinish (?:it|(?:the|your) \w+) yourself\b|\byou can (?:complete|finish)\b|\bfinish it here\b|\bbuy now directly\b|\bplace (?:the|your) order yourself\b|\bI (?:could not|couldn['’]t|was unable to|was not able to|wasn['’]t able to) (?:finish placing|submit)\b|(?:^|[.!?]\s+)to finish (?:placing|the (?:order|purchase|checkout|booking|form))\b|\byourself to (?:pass|solve|clear|get past)\b`)
 )
 
 // unsolvedBotCheck reports whether text mentions a bot check other than as

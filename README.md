@@ -96,7 +96,7 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     an anti-bot gate (CAPTCHA, reCAPTCHA, hCaptcha, "I am human", "verify you are human", bot
     check, anti-bot, verification checkpoint, Cloudflare challenge) and hands the step back to
     Zach ("complete ... yourself", "finish the order yourself", "you can complete", "finish it
-    here", "Buy Now directly", "place the order yourself", "I could not finish placing", "To
+    here", "Buy Now directly", "place the order yourself", "I could not finish placing", "I was not able to submit", "To
     finish placing the order, ...", "open it yourself to pass ..."), in any case. A bot check named
     as got past ("solved the CAPTCHA") does not count. Its refusal says to hand that step to a
     claude/claude-opus-5-5 worker with the openai-computer-use skill, and to send again with
