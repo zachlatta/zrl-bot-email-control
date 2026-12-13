@@ -72,22 +72,22 @@ type GetThreadInput struct {
 }
 
 // styleHelp ends the description of every tool that sends.
-const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. Call check_style first to avoid this. Set style_override only if Zach asked for it. Likely commit hashes or other hex ids, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
+const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. It is also refused if it hands Zach a checkout or form to finish because of a bot check (CAPTCHA, \"I am human\"): hand that step to a claude/claude-opus-5-5 worker with the openai-computer-use skill instead. Call check_style first to avoid this. Set style_override only if Zach asked for it, or for a bot-check handoff after that worker also failed. Likely commit hashes or other hex ids, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
 
 type SendEmailInput struct {
 	mailbox.Outgoing
-	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type ReplyToMessageInput struct {
 	mailbox.ReplyInput
 	ArchiveThread bool   `json:"archive_thread,omitempty" jsonschema:"After the reply is sent, archive the whole thread (remove INBOX). Nothing is archived if the send fails."`
-	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type ForwardMessageInput struct {
 	mailbox.ForwardInput
-	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type DraftIDInput struct {
@@ -96,7 +96,7 @@ type DraftIDInput struct {
 
 type SendDraftInput struct {
 	DraftID       string `json:"draft_id"`
-	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids): the reason, in a few words. Sends despite an em dash or Gmail message id. Never set it to get past a refusal you could fix by rewriting."`
+	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type UpdateDraftInput struct {
@@ -144,7 +144,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			"Outgoing mail is hard-limited by the server: every To, Cc and Bcc address must be one of: %s. "+
 			"Anything else is rejected before it reaches Gmail; do not try to work around it. "+
 			"Message and thread IDs come from search_messages / search_threads: pass them bare (a leading \"message:\" or \"thread:\" is ignored; warehouse \"account|id\" forms are refused). "+
-			"Mail to Zach's own addresses must follow his writing rules: a send whose text contains an em dash or a Gmail message id is refused (nothing is sent) with what to rewrite; rewrite it and send again. "+
+			"Mail to Zach's own addresses must follow his writing rules: a send whose text contains an em dash or a Gmail message id, or that hands Zach a checkout or form to finish because of a bot check, is refused (nothing is sent) with what to do instead; do it and send again. "+
 			"Use check_style to check a message before sending. A send result may carry warnings (likely commit hashes or other hex ids, environment variable names, home-directory paths): the mail was already sent, so do not resend. Label arguments accept IDs (INBOX, UNREAD, STARRED, ...) or label names.",
 			service.Address(), allowed),
 	})
@@ -208,7 +208,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			input.ForwardInput.StyleOverride = input.StyleOverride
 			return service.Forward(ctx, input.ForwardInput)
 		})
-	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id) or warn about (likely commit hash or other hex id, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
+	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id, handing Zach a checkout or form because of a bot check) or warn about (likely commit hash or other hex id, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
 		service.CheckStyle)
 
 	add(server, "create_draft", "Save a new draft without sending it. Recipients must be allowlisted.", mutating,

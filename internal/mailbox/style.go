@@ -17,8 +17,9 @@ import (
 )
 
 // Zach's writing rules for mail to his own addresses (STYLE_CHECKED_RECIPIENTS).
-// An em dash or a Gmail message id refuses the send until the agent rewrites
-// it or gives a style_override reason. Likely commit hashes, environment
+// An em dash, a Gmail message id, or handing Zach a checkout or form to
+// finish because of a bot check refuses the send until the agent rewrites it
+// or gives a style_override reason. Likely commit hashes, environment
 // variable names and home-directory paths can be false positives, so they
 // only warn: the mail is sent. Only what the agent wrote is checked, never
 // quoted or forwarded history the server added. None of this touches the
@@ -29,7 +30,7 @@ const maxStyleExamples = 3
 
 // StyleFinding is one rule broken in mail to Zach.
 type StyleFinding struct {
-	Rule     string   `json:"rule" jsonschema:"em_dash, gmail_message_id, commit_hash, env_var or home_path."`
+	Rule     string   `json:"rule" jsonschema:"em_dash, gmail_message_id, checkpoint_handoff, commit_hash, env_var or home_path."`
 	Blocks   bool     `json:"blocks" jsonschema:"True if this refuses a send to Zach (unless style_override is given)."`
 	Count    int      `json:"count"`
 	Examples []string `json:"examples,omitempty" jsonschema:"Up to 3 matches; for em dashes, the words around each one."`
@@ -39,6 +40,8 @@ type StyleFinding struct {
 type styleRule struct {
 	name, label, fix string
 	blocks           bool
+	// refusal, if set, opens the refusal in place of the generic one.
+	refusal string
 	// find returns every match in a visible text; an example to show for
 	// each comes back alongside.
 	find func(string) []string
@@ -63,7 +66,29 @@ var (
 	// homePath is ~/..., /home/<user>, /Users/<user> or $HOME, not inside a
 	// word or URL.
 	homePath = regexp.MustCompile(`(?:^|[^\w/.:~$-])(~/[^\s"'<>)\]]*|/(?:home|Users)/[\w.-]+[^\s"'<>)\]]*|\$HOME\b[^\s"'<>)\]]*)`)
+	// botCheck is a website's anti-bot gate.
+	botCheck = regexp.MustCompile(`(?i)\b(?:re|h)?captchas?\b|\bI am human\b|\bverify (?:that )?you(?: are|['’]re) (?:a )?human\b|\bbot[- ]checks?\b|\banti-?bot\b|\bverification checkpoint\b|\bcloudflare (?:\w+ )?challenge\b`)
+	// solvedBefore ends the words before a bot check that was got past, as
+	// in "solved the CAPTCHA" or "passed the store's bot check".
+	solvedBefore = regexp.MustCompile(`(?i)\b(?:solved|passed|cleared|got (?:past|through))\s+(?:[^\s.!?,;:]+\s+){0,2}$`)
+	// negated ends text that negates the word after it ("never solved").
+	negated = regexp.MustCompile(`(?i)(?:\bnever|\bnot|n['’]t)\s*$`)
+	// handoff hands the step back to Zach.
+	handoff = regexp.MustCompile(`(?i)\bcomplete\b[^.!?\n]{0,80}\byourself\b|\bfinish (?:it|(?:the|your) \w+) yourself\b|\byou can (?:complete|finish)\b|\bfinish it here\b|\bbuy now directly\b|\bplace (?:the|your) order yourself\b|\bI (?:could not|couldn['’]t|was unable to|wasn['’]t able to) finish placing\b|(?:^|[.!?]\s+)to finish (?:placing|the (?:order|purchase|checkout|booking|form))\b|\byourself to (?:pass|solve|clear|get past)\b`)
 )
+
+// unsolvedBotCheck reports whether text mentions a bot check other than as
+// one that was got past.
+func unsolvedBotCheck(text string) bool {
+	for _, match := range botCheck.FindAllStringIndex(text, -1) {
+		before := text[max(0, match[0]-60):match[0]]
+		solved := solvedBefore.FindStringIndex(before)
+		if solved == nil || negated.MatchString(before[:solved[0]]) {
+			return true
+		}
+	}
+	return false
+}
 
 // isGmailID reports whether a hex word is a Gmail message or thread id: 16
 // lowercase hex digits starting with 1, with at least one letter (an
@@ -103,6 +128,19 @@ var styleRules = []styleRule{
 	{name: "gmail_message_id", label: "Gmail message id", blocks: true,
 		fix:  "Zach does not read ids; name the message instead (who sent it, the subject, the date)",
 		find: hexWords(isGmailID)},
+	{name: "checkpoint_handoff", label: "bot-check handoff to Zach", blocks: true,
+		refusal: "Not sent: do not hand Zach a checkout or form to finish because of a bot check. Hand that step to a claude/claude-opus-5-5 worker with the openai-computer-use skill and wait for it. If that worker also failed, send again with style_override naming what it tried.",
+		fix:     "hand that step to a claude/claude-opus-5-5 worker with the openai-computer-use skill",
+		find: func(text string) []string {
+			if !unsolvedBotCheck(text) {
+				return nil
+			}
+			var out []string
+			for _, match := range handoff.FindAllStringIndex(text, -1) {
+				out = append(out, excerpt(text, match[0], match[1]))
+			}
+			return out
+		}},
 	{name: "commit_hash", label: "likely commit hash or hex id",
 		fix:  "say in words what changed or what it is",
 		find: hexWords(isCommitHash)},
@@ -175,14 +213,16 @@ func scanStyle(plain, htmlParts []string) []StyleFinding {
 	return findings
 }
 
-func ruleLabel(name string) string {
+func ruleOf(name string) styleRule {
 	for _, rule := range styleRules {
 		if rule.name == name {
-			return rule.label
+			return rule
 		}
 	}
-	return name
+	return styleRule{name: name, label: name}
 }
+
+func ruleLabel(name string) string { return ruleOf(name).label }
 
 func describeFinding(finding StyleFinding) string {
 	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, finding.Fix)
@@ -206,7 +246,22 @@ func (e *StyleError) Error() string { return refusalMessage(e.Findings) }
 
 func refusalMessage(findings []StyleFinding) string {
 	var message strings.Builder
-	message.WriteString("Not sent: mail to Zach must not contain an em dash or a Gmail message id. Rewrite these and send again:")
+	generic := false
+	for _, finding := range findings {
+		if refusal := ruleOf(finding.Rule).refusal; finding.Blocks && refusal != "" {
+			message.WriteString(refusal + "\n")
+		} else if finding.Blocks {
+			generic = true
+		}
+	}
+	if generic {
+		lead := "Not sent: mail"
+		if message.Len() > 0 {
+			lead = "Also, mail"
+		}
+		message.WriteString(lead + " to Zach must not contain an em dash or a Gmail message id. ")
+	}
+	message.WriteString("Rewrite these and send again:")
 	for _, finding := range findings {
 		if finding.Blocks {
 			message.WriteString("\n- " + describeFinding(finding))
@@ -220,7 +275,10 @@ func refusalMessage(findings []StyleFinding) string {
 			}
 		}
 	}
-	message.WriteString("\nCall check_style to check a rewrite without sending. Only if Zach asked for this (for example he asked for the message ids), send again with style_override set to the reason.")
+	message.WriteString("\nCall check_style to check a rewrite without sending.")
+	if generic {
+		message.WriteString(" Only if Zach asked for this (for example he asked for the message ids), send again with style_override set to the reason.")
+	}
 	return message.String()
 }
 

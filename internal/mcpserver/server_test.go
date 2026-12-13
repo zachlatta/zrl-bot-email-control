@@ -465,3 +465,32 @@ func TestStyleOverrideOnlyOnSendTools(t *testing.T) {
 		t.Errorf("instructions do not explain style refusals: %q", instructions)
 	}
 }
+
+// Handing Zach a checkout because of a bot check is refused until
+// style_override names what the computer-use worker tried, and the tools
+// say so.
+func TestSendToolsRefuseCheckpointHandoff(t *testing.T) {
+	session, fake := styleSession(t)
+	body := "Place your order hit the I am human verification checkpoint. You can complete Buy Now directly here."
+	refused := call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": body})
+	if !refused.IsError || !strings.Contains(text(refused), "openai-computer-use") || len(fake.Sent()) != 0 {
+		t.Fatalf("handoff: error=%v %q, delivered %d", refused.IsError, text(refused), len(fake.Sent()))
+	}
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "hi", "text": body, "style_override": "computer-use worker also hit it"}), &sent)
+	if len(sent.Warnings) != 1 || len(fake.Sent()) != 1 {
+		t.Fatalf("override: %#v, delivered %d", sent, len(fake.Sent()))
+	}
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if slices.Contains([]string{"send_email", "reply_to_message", "forward_message", "send_draft", "check_style"}, tool.Name) && !strings.Contains(tool.Description, "bot check") {
+			t.Errorf("%s description does not mention the bot check rule", tool.Name)
+		}
+	}
+	if !strings.Contains(session.InitializeResult().Instructions, "bot check") {
+		t.Error("instructions do not mention the bot check rule")
+	}
+}

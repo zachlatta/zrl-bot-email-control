@@ -92,7 +92,16 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
   `Re: ...`), `text`, and `html` as Zach sees it (tags and attributes do not count).
   - **Refused**, nothing sent: an em dash (U+2014, `&mdash;`, `&#8212;` or `&#x2014;`, any
     case) or a Gmail message or thread id (a word of 16 lowercase hex digits that starts with
-    `1` and has a letter). The error starts `Not sent:` and lists each finding with a count,
+    `1` and has a letter), or a bot-check handoff (`checkpoint_handoff`): prose that mentions
+    an anti-bot gate (CAPTCHA, reCAPTCHA, hCaptcha, "I am human", "verify you are human", bot
+    check, anti-bot, verification checkpoint, Cloudflare challenge) and hands the step back to
+    Zach ("complete ... yourself", "finish the order yourself", "you can complete", "finish it
+    here", "Buy Now directly", "place the order yourself", "I could not finish placing", "To
+    finish placing the order, ...", "open it yourself to pass ..."), in any case. A bot check named
+    as got past ("solved the CAPTCHA") does not count. Its refusal says to hand that step to a
+    claude/claude-opus-5-5 worker with the openai-computer-use skill, and to send again with
+    `style_override` naming what that worker tried only if it also failed. The error starts
+    `Not sent:` and lists each finding with a count,
     up to three examples (for em dashes, the words around each one) and what to write
     instead. The agent rewrites and sends again.
   - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
@@ -104,7 +113,8 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     with a path such as `linkedin.com/in/...`) or a UUID
     do not count: links are for clicking, and full URLs are wanted.
   - **`style_override`** on the four sending tools takes a short reason, for when Zach asked
-    for what is refused (for example he asked for the message ids). The mail is then sent,
+    for what is refused (for example he asked for the message ids), or when the computer-use
+    worker also failed a bot check. The mail is then sent,
     and each refused finding comes back as a warning that quotes the reason. A blank reason
     does not count. It never affects the allowlist.
   - **`check_style`** returns the same findings without sending. Pass `to`/`cc` (omit them to
@@ -157,7 +167,7 @@ Clients, hashed codes and tokens, and the Google token are stored in `DATA_DIR/s
 | --- | --- | --- |
 | `MCP_SECRET` | required, 24 or more characters | Admin login and approval of MCP clients |
 | `ALLOWED_RECIPIENTS` | empty (sending disabled) | Comma-separated bare addresses the bot may send to |
-| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash or a Gmail message id, warned for other findings (see MCP tools). Does not affect the allowlist |
+| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash, a Gmail message id or a bot-check handoff, warned for other findings (see MCP tools). Does not affect the allowlist |
 | `MAILBOX_ADDRESS` | `zrl-bot@hackclub.com` | The only Google account the server will use |
 | `PUBLIC_URL` | `http://<ADDR>` | Public origin; must be HTTPS unless loopback |
 | `ADDR` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address |

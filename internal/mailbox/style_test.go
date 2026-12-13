@@ -483,3 +483,149 @@ func TestStyleFindingCountsAndExamples(t *testing.T) {
 		t.Fatalf("findings = %#v", findings)
 	}
 }
+
+// The 2026-12-13 mail: the orchestrator stopped at a bot check and handed
+// Zach the checkout instead of handing the step to a computer-use worker.
+const checkpointHandoff = "Clicking Place your order hit the I am human verification checkpoint, so the order was not placed. You can complete Buy Now directly here: https://www.example.com/dp/B000000000"
+
+const checkpointRefusal = "Not sent: do not hand Zach a checkout or form to finish because of a bot check. Hand that step to a claude/claude-opus-5-5 worker with the openai-computer-use skill and wait for it. If that worker also failed, send again with style_override naming what it tried."
+
+func TestStyleRefusesCheckpointHandoffToZach(t *testing.T) {
+	bodies := map[string][3]string{ // subject, text, html
+		"2026-12-13 text": {"Parts order", checkpointHandoff, ""},
+		"2026-12-13 html": {"Parts order", "", "<p>Clicking <b>Place your order</b> hit the I am human verification checkpoint.</p><p>You can complete <a href=\"https://www.example.com/dp/B000000000\">Buy Now directly here</a>.</p>"},
+		"reorder":         {"Reorder", "The site showed a CAPTCHA at checkout. Please place the order yourself from your cart.", ""},
+		"upper case":      {"Reorder", "HIT A RECAPTCHA. YOU CAN COMPLETE THE ORDER HERE.", ""},
+		"cloudflare":      {"Form", "A Cloudflare challenge stopped the form. Finish it here: https://example.com/form", ""},
+		"could not":       {"Order", "I could not finish placing the order: the page asked me to verify you are human.", ""},
+		"bot check":       {"Order", "The store's bot check blocked me, so complete the checkout yourself.", ""},
+		"solved then new": {"Order", "I solved one CAPTCHA, then hit an anti-bot page. You can complete it here.", ""},
+		"never solved":    {"Order", "I never solved the CAPTCHA. You can complete it here.", ""},
+	}
+	for body, parts := range bodies {
+		for path, send := range zachSends(t, parts[0], parts[1], parts[2]) {
+			t.Run(body+"/"+path, func(t *testing.T) {
+				service, fake := styleService(t)
+				_, err := send(service, fake, "")
+				assertStyleRefused(t, fake, err, checkpointRefusal)
+			})
+		}
+	}
+}
+
+// Only a bot check together with handing the step back to Zach counts.
+func TestStyleCheckpointHandoffPatterns(t *testing.T) {
+	for value, want := range map[string]bool{
+		checkpointHandoff: true,
+		"captcha. you can finish the purchase at the link.":                  true,
+		"There was a reCAPTCHA; complete the form yourself.":                 true,
+		"Hit a verification checkpoint. I couldn’t finish placing the order": true,
+		// The 2026-12-10 reorder mails, reworded.
+		`The store put up an "I am human" anti-bot page. If you want to finish the order yourself, open your cart (https://example.com/cart) directly.`:               true,
+		`Stopped at an "I am human" anti-bot page. To finish placing the order, open your cart (https://example.com/cart), complete the verification, and check out.`: true,
+		`Stopped at an anti-bot page. To finish the purchase, open your cart.`:                                                                                        true,
+		`Account creation is gated by a Cloudflare challenge. Or open https://example.com/signup yourself to pass Cloudflare.`:                                        true,
+		// A skill review that only talks about CAPTCHA rules.
+		"The CAPTCHA section is untouched for you to rewrite yourself. Section: CAPTCHAs: solve them yourself.": false,
+		// A report about the 2026-12-13 handoff, reworded, hands nothing back.
+		`"Buy it" stopped at the store's bot check and sent you the link to finish yourself. That is the third day in a row.`: false,
+		"The worker hit a CAPTCHA and is retrying to finish the purchase.":                                                    false,
+		"Solved the CAPTCHA and placed the order. Arrives Tuesday.":                                                           false,
+		"The worker solved the CAPTCHA. You can complete the return form yourself if you want one.":                           false,
+		"Passed the bot check and placed the order.":                                                                          false,
+		"You can complete the survey here when you have time.":                                                                false,
+		"Place the order yourself whenever you like.":                                                                         false,
+		"The site has a CAPTCHA on login, so I used the API instead.":                                                         false,
+		"Cloudflare blocked nothing. You can complete it here.":                                                               false,
+	} {
+		got := slices.ContainsFunc(scanStyle([]string{value}, nil), func(f StyleFinding) bool { return f.Rule == "checkpoint_handoff" && f.Blocks })
+		if got != want {
+			t.Errorf("checkpoint_handoff(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
+// A worker with the openai-computer-use skill already tried: style_override
+// sends the handoff with a warning that quotes the reason.
+func TestStyleOverrideSendsCheckpointHandoff(t *testing.T) {
+	reason := "claude-opus-5-5 computer-use worker also hit the checkpoint"
+	for path, send := range zachSends(t, "Parts order", checkpointHandoff, "") {
+		t.Run(path, func(t *testing.T) {
+			service, fake := styleService(t)
+			result, err := send(service, fake, reason)
+			if err != nil {
+				t.Fatalf("send with override: %v", err)
+			}
+			if len(fake.Sent()) != 1 {
+				t.Fatalf("sent %d, want 1", len(fake.Sent()))
+			}
+			joined := strings.Join(result.Warnings, "\n")
+			for _, want := range []string{"bot-check handoff", "style_override", reason} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("warnings %q do not mention %q", result.Warnings, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckStyleReportsCheckpointHandoff(t *testing.T) {
+	service, fake := styleService(t)
+	report, err := service.CheckStyle(t.Context(), CheckStyleInput{To: []string{"zach@hackclub.com"}, Text: checkpointHandoff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.WouldRefuse || len(report.Findings) != 1 || report.Findings[0].Rule != "checkpoint_handoff" || !report.Findings[0].Blocks || !strings.Contains(report.Message, checkpointRefusal) {
+		t.Fatalf("report = %#v", report)
+	}
+	// With an em dash too, both are named.
+	report, err = service.CheckStyle(t.Context(), CheckStyleInput{Text: checkpointHandoff + " Sorry — the store."})
+	if err != nil || !report.WouldRefuse || !strings.Contains(report.Message, checkpointRefusal) || !strings.Contains(report.Message, "em dash") {
+		t.Fatalf("with em dash: %#v, %v", report, err)
+	}
+	draft, err := service.CreateDraft(t.Context(), Outgoing{To: []string{"zach@hackclub.com"}, Subject: "Parts order", Text: checkpointHandoff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err = service.CheckStyle(t.Context(), CheckStyleInput{DraftID: draft.ID})
+	if err != nil || !report.WouldRefuse || report.Findings[0].Rule != "checkpoint_handoff" {
+		t.Fatalf("draft: %#v, %v", report, err)
+	}
+	report, err = service.CheckStyle(t.Context(), CheckStyleInput{To: []string{"zach@hackclub.com"}, Text: "Solved the CAPTCHA and placed the order."})
+	if err != nil || report.WouldRefuse || len(report.Findings) != 0 {
+		t.Fatalf("solved: %#v, %v", report, err)
+	}
+	if len(fake.Sent()) != 0 {
+		t.Fatalf("check_style sent %d messages", len(fake.Sent()))
+	}
+}
+
+// A success note that mentions a solved CAPTCHA sends without warnings.
+func TestStyleSolvedCaptchaSends(t *testing.T) {
+	for path, send := range zachSends(t, "Parts order", "Solved the CAPTCHA and placed the order. It arrives Tuesday.", "") {
+		t.Run(path, func(t *testing.T) {
+			service, fake := styleService(t)
+			result, err := send(service, fake, "")
+			if err != nil || len(fake.Sent()) != 1 || len(result.Warnings) != 0 {
+				t.Fatalf("err=%v sent=%d warnings=%q", err, len(fake.Sent()), result.Warnings)
+			}
+		})
+	}
+}
+
+// A stranger is still blocked by the allowlist, even with an override for
+// the handoff, and Gmail receives nothing.
+func TestCheckpointOverrideDoesNotBypassGate(t *testing.T) {
+	for name, outgoing := range map[string]Outgoing{
+		"to":  {To: []string{"someone@example.com"}},
+		"cc":  {To: []string{"zach@hackclub.com"}, Cc: []string{"someone@example.com"}},
+		"bcc": {To: []string{"zach@hackclub.com"}, Bcc: []string{"someone@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, fake := styleService(t)
+			outgoing.Subject, outgoing.Text, outgoing.StyleOverride = "Parts order", checkpointHandoff, "worker tried"
+			_, err := service.Send(t.Context(), outgoing)
+			assertBlocked(t, fake, err)
+		})
+	}
+}
