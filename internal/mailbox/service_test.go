@@ -1082,6 +1082,67 @@ func TestExplicitTextIsKept(t *testing.T) {
 	}
 }
 
+func TestPlainBodyBlockEnds(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want string
+	}{
+		{
+			name: "blockquote followed by paragraph link",
+			html: `<p>a:</p><blockquote>Hi there.</blockquote><p><a href="https://x">Approve</a></p>`,
+			want: "a:\n\nHi there.\n\nApprove (https://x)",
+		},
+		{
+			name: "adjacent divs use single newline",
+			html: `<div>a</div><div>b</div>`,
+			want: "a\nb",
+		},
+		{
+			name: "pre followed by paragraph",
+			html: `<pre>line 1` + "\n" + `line 2</pre><p>after</p>`,
+			want: "line 1\nline 2\n\nafter",
+		},
+		{
+			name: "adjacent sections separated by blank line",
+			html: `<section>first</section><section>second</section>`,
+			want: "first\n\nsecond",
+		},
+		{
+			name: "table rows use single newline",
+			html: `<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>`,
+			want: "a | b\nc | d",
+		},
+		{
+			name: "hr variants add blank line",
+			html: `one<hr>two<hr/>three<hr />four<HR class="sep" />five`,
+			want: "one\n\ntwo\n\nthree\n\nfour\n\nfive",
+		},
+		{
+			name: "nested and adjacent blocks collapse extra blank lines",
+			html: `<p>a</p><blockquote><p>Hi there.</p></blockquote><hr><p>b</p>`,
+			want: "a\n\nHi there.\n\nb",
+		},
+		{
+			name: "div followed by blockquote and div",
+			html: `<div>intro</div><blockquote>quoted text</blockquote><div>outro</div>`,
+			want: "intro\nquoted text\n\noutro",
+		},
+		{
+			name: "uppercase closing tags with whitespace",
+			html: `<BLOCKQUOTE>Quoted.</BLOCKQUOTE ><SECTION>Next.</SECTION >`,
+			want: "Quoted.\n\nNext.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := plainBody("", tc.html); got != tc.want {
+				t.Errorf("plainBody(%q)\n got: %q\nwant: %q", tc.html, got, tc.want)
+			}
+		})
+	}
+}
+
 // Gmail stores text bodies with CRLF line endings; agents get plain LF.
 func TestMessageTextUsesLF(t *testing.T) {
 	service, fake := newService(t)

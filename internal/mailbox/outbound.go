@@ -664,7 +664,8 @@ var (
 	htmlLink       = regexp.MustCompile(`(?is)<a\s[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a\s*>`)
 	htmlListItem   = regexp.MustCompile(`(?i)<li(\s[^>]*)?>`)
 	htmlCellJoin   = regexp.MustCompile(`(?i)</t[dh]\s*>\s*(<t[dh](\s[^>]*)?>)`)
-	htmlBlockEnd   = regexp.MustCompile(`(?i)</(p|h[1-6]|ul|ol|table)\s*>`)
+	htmlBlockEnd   = regexp.MustCompile(`(?i)(</(p|h[1-6]|ul|ol|table|blockquote|pre|section)\s*>|<hr(\s[^>]*)?/?>)`)
+	htmlLineEnd    = regexp.MustCompile(`(?i)</(div|tr)\s*>`)
 	htmlListOpener = regexp.MustCompile(`(?i)<(ul|ol)(\s[^>]*)?>`)
 )
 
@@ -688,6 +689,7 @@ func plainBody(text, htmlBody string) string {
 	value = htmlListItem.ReplaceAllString(value, "- ")
 	value = htmlCellJoin.ReplaceAllString(value, " | $1")
 	value = htmlBlockEnd.ReplaceAllString(value, "\n\n")
+	value = htmlLineEnd.ReplaceAllString(value, "\n")
 	return htmlToText(value)
 }
 
