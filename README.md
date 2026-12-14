@@ -59,6 +59,12 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
 - `text` is optional when `html` is given. The plain-text part is then made from the HTML:
   links keep their URLs, list items become `- ` lines, and table cells are joined with ` | `.
   Message `text` in read results uses LF line endings.
+- Every tool that takes `text`/`html` (`send_email`, `reply_to_message`, `forward_message`,
+  `create_draft`, `create_reply_draft`, `update_draft`, `check_style`) also accepts
+  `text_body`/`body_text` (aliases of `text`), `html_body`/`body_html` (aliases of `html`), and
+  `body` (treated as `html` if it contains an HTML tag, otherwise `text`). Passing both a
+  canonical field and an alias (or two aliases for the same field) is refused. Prefer `text`
+  and `html`.
 - Send, reply, forward and `send_draft` results list the `to`, `cc`, `bcc` and `subject` read
   from the delivered bytes, so there is no need to fetch the sent message to check them.
 - `reply_to_message` with `archive_thread` archives the thread after the reply is sent and sets
@@ -106,7 +112,9 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     instead. The agent rewrites and sends again.
   - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
     or other hex id (7 to 40 lowercase hex digits mixing letters and digits), an environment variable name
-    (`UPPER_CASE` with an underscore, each part starting with a letter) and a home-directory
+    (`UPPER_CASE` with an underscore, each part starting with a letter; tokens where any
+    underscore-separated part has 5 or more letters and no vowel `A, E, I, O, U, Y` are skipped
+    as vendor order codes) and a home-directory
     path (`~/`, `/home/<user>`, `/Users/<user>`, `$HOME`). The result carries
     `"warnings": ["Style: ... Sent anyway; do not resend. ..."]`.
   - Ids, hashes, names and paths inside a URL (`https://...`, `mailto:`, `www.`, or a host name

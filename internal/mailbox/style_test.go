@@ -421,6 +421,8 @@ func TestStylePatterns(t *testing.T) {
 		"deadbeef": "", "facade": "", "20261206": "", "#a1b2c3": "", "abc123": "",
 
 		"ALLOWED_RECIPIENTS": "env_var", "MCP_SECRET=x": "env_var", "GOOGLE_OAUTH_CLIENT_JSON": "env_var",
+		"ARCHIVE_PUBLIC_URL": "env_var", "MCP_SECRET": "env_var", "GH_TOKEN": "env_var", "HTTP_PROXY": "env_var", "S3_REGION": "env_var",
+		"print order AB_K7QRTZXW": "", "order AB_PLWMNDKS": "",
 		"ASAP": "", "FYI": "", "snake_case": "", "_PRIVATE": "",
 
 		"~/dev": "home_path", "(~/x)": "home_path", "/home/alice/dev": "home_path", "/Users/alice": "home_path", "$HOME/x": "home_path",

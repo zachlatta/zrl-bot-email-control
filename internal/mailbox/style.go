@@ -103,6 +103,24 @@ func isCommitHash(word string) bool {
 	return !isGmailID(word) && strings.ContainsAny(word, "abcdef") && strings.ContainsAny(word, "0123456789")
 }
 
+// isEnvVar reports whether an UPPER_CASE token looks like an environment
+// variable rather than a vendor order code. Any underscore-separated part with
+// 5 or more letters and no vowel (A, E, I, O, U, Y) is treated as a code.
+func isEnvVar(word string) bool {
+	for _, part := range strings.Split(word, "_") {
+		letters := 0
+		for i := range len(part) {
+			if part[i] >= 'A' && part[i] <= 'Z' {
+				letters++
+			}
+		}
+		if letters >= 5 && !strings.ContainsAny(part, "AEIOUY") {
+			return false
+		}
+	}
+	return true
+}
+
 func hexWords(keep func(string) bool) func(string) []string {
 	return func(text string) []string {
 		var out []string
@@ -145,8 +163,16 @@ var styleRules = []styleRule{
 		fix:  "say in words what changed or what it is",
 		find: hexWords(isCommitHash)},
 	{name: "env_var", label: "environment variable name",
-		fix:  "say what the setting does instead",
-		find: func(text string) []string { return envVar.FindAllString(text, -1) }},
+		fix: "say what the setting does instead",
+		find: func(text string) []string {
+			var out []string
+			for _, word := range envVar.FindAllString(text, -1) {
+				if isEnvVar(word) {
+					out = append(out, word)
+				}
+			}
+			return out
+		}},
 	{name: "home_path", label: "home-directory path",
 		fix: "say what the file is, or link to it, instead",
 		find: func(text string) []string {

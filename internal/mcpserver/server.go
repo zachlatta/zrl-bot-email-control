@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -74,20 +75,105 @@ type GetThreadInput struct {
 // styleHelp ends the description of every tool that sends.
 const styleHelp = " Mail to Zach (To or Cc) is refused, and nothing is sent, if what you wrote contains an em dash or a Gmail message id: rewrite as the error says and send again. It is also refused if it hands Zach a checkout or form to finish because of a bot check (CAPTCHA, \"I am human\"): hand that step to a claude/claude-opus-5-5 worker with the openai-computer-use skill instead. Call check_style first to avoid this. Set style_override only if Zach asked for it, or for a bot-check handoff after that worker also failed. Likely commit hashes or other hex ids, environment variable names and home-directory paths only add warnings to the result: that mail was sent, do not resend."
 
+// BodyAliases accepts common body field names agents guess and resolves them
+// into the canonical text and html fields.
+type BodyAliases struct {
+	Body     string `json:"body,omitempty" jsonschema:"Alias of text or html; prefer text or html. Treated as html if it contains an HTML tag, otherwise text."`
+	HTMLBody string `json:"html_body,omitempty" jsonschema:"Alias of html; prefer html."`
+	BodyHTML string `json:"body_html,omitempty" jsonschema:"Alias of html; prefer html."`
+	TextBody string `json:"text_body,omitempty" jsonschema:"Alias of text; prefer text."`
+	BodyText string `json:"body_text,omitempty" jsonschema:"Alias of text; prefer text."`
+}
+
+// htmlTag matches an HTML closing tag (</div>), simple/self-closing tag (<p>,
+// <br/>), or opening tag with an attribute (<a href=...>). Angle-bracketed
+// addresses (<name@example.com>) and URLs (<https://...>) do not match.
+var htmlTag = regexp.MustCompile(`</[A-Za-z][A-Za-z0-9]*\s*>|<[A-Za-z][A-Za-z0-9]*(?:\s*/?|\s+[^<>]*=[^<>]*)>`)
+
+type bodyField struct {
+	name, value string
+}
+
+func pickBodyField(fields ...bodyField) (bodyField, error) {
+	var chosen bodyField
+	for _, field := range fields {
+		if field.value == "" {
+			continue
+		}
+		if chosen.name != "" {
+			return bodyField{}, fmt.Errorf("pass %s or %s, not both", chosen.name, field.name)
+		}
+		chosen = field
+	}
+	return chosen, nil
+}
+
+func (b BodyAliases) resolve(text, html *string) error {
+	textVal, err := pickBodyField(
+		bodyField{"text", *text},
+		bodyField{"text_body", b.TextBody},
+		bodyField{"body_text", b.BodyText},
+	)
+	if err != nil {
+		return err
+	}
+	htmlVal, err := pickBodyField(
+		bodyField{"html", *html},
+		bodyField{"html_body", b.HTMLBody},
+		bodyField{"body_html", b.BodyHTML},
+	)
+	if err != nil {
+		return err
+	}
+	if b.Body != "" {
+		if htmlTag.MatchString(b.Body) {
+			if htmlVal.name != "" {
+				return fmt.Errorf("pass %s or body, not both", htmlVal.name)
+			}
+			htmlVal = bodyField{"body", b.Body}
+		} else {
+			if textVal.name != "" {
+				return fmt.Errorf("pass %s or body, not both", textVal.name)
+			}
+			textVal = bodyField{"body", b.Body}
+		}
+	}
+	*text, *html = textVal.value, htmlVal.value
+	return nil
+}
+
 type SendEmailInput struct {
 	mailbox.Outgoing
+	BodyAliases
 	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type ReplyToMessageInput struct {
 	mailbox.ReplyInput
+	BodyAliases
 	ArchiveThread bool   `json:"archive_thread,omitempty" jsonschema:"After the reply is sent, archive the whole thread (remove INBOX). Nothing is archived if the send fails."`
 	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
 }
 
 type ForwardMessageInput struct {
 	mailbox.ForwardInput
+	BodyAliases
 	StyleOverride string `json:"style_override,omitempty" jsonschema:"Only when Zach asked for what the style check refuses (for example he asked for the message ids), or when a claude/claude-opus-5-5 openai-computer-use worker also failed a bot check: the reason, in a few words (for a bot check, what the worker tried). Sends despite a refused finding. Never set it to get past a refusal you could fix by rewriting."`
+}
+
+type CheckStyleInput struct {
+	mailbox.CheckStyleInput
+	BodyAliases
+}
+
+type CreateDraftInput struct {
+	mailbox.Outgoing
+	BodyAliases
+}
+
+type CreateReplyDraftInput struct {
+	mailbox.ReplyInput
+	BodyAliases
 }
 
 type DraftIDInput struct {
@@ -102,6 +188,7 @@ type SendDraftInput struct {
 type UpdateDraftInput struct {
 	DraftID string `json:"draft_id"`
 	mailbox.Outgoing
+	BodyAliases
 }
 
 type ListDraftsInput struct {
@@ -194,29 +281,56 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 
 	add(server, "send_email", "Send a new email (text and/or HTML, with attachments as base64 or references to existing attachments). Every To/Cc/Bcc address must be allowlisted. To answer a message, use reply_to_message instead: it addresses whoever wrote. With thread_id, the email is sent as a reply to the thread's latest message (subject defaults to \"Re: <thread subject>\"), but still only to the to/cc/bcc you give. reply_to sets Reply-To (allowlisted addresses only)."+styleHelp, outbound,
 		func(ctx context.Context, input SendEmailInput) (mailbox.SendResult, error) {
+			if err := input.resolve(&input.Outgoing.Text, &input.Outgoing.HTML); err != nil {
+				return mailbox.SendResult{}, err
+			}
 			input.Outgoing.StyleOverride = input.StyleOverride
 			return service.Send(ctx, input.Outgoing)
 		})
 	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject."+styleHelp, outbound,
 		func(ctx context.Context, input ReplyToMessageInput) (mailbox.SendResult, error) {
+			if err := input.resolve(&input.ReplyInput.Text, &input.ReplyInput.HTML); err != nil {
+				return mailbox.SendResult{}, err
+			}
 			input.ReplyInput.ArchiveThread = input.ArchiveThread
 			input.ReplyInput.StyleOverride = input.StyleOverride
 			return service.Reply(ctx, input.ReplyInput)
 		})
 	add(server, "forward_message", "Forward a message, including its attachments by default, with an optional note. Only the note is style-checked."+styleHelp, outbound,
 		func(ctx context.Context, input ForwardMessageInput) (mailbox.SendResult, error) {
+			if err := input.resolve(&input.ForwardInput.Text, &input.ForwardInput.HTML); err != nil {
+				return mailbox.SendResult{}, err
+			}
 			input.ForwardInput.StyleOverride = input.StyleOverride
 			return service.Forward(ctx, input.ForwardInput)
 		})
 	add(server, "check_style", "Check a message against Zach's writing rules without sending it: returns what send_email, reply_to_message, forward_message or send_draft would refuse (em dash, Gmail message id, handing Zach a checkout or form because of a bot check) or warn about (likely commit hash or other hex id, environment variable name, home-directory path), and what to write instead. Pass the to/cc you will send to (omit them for a reply to Zach), or draft_id to check a stored draft.", readOnly,
-		service.CheckStyle)
+		func(ctx context.Context, input CheckStyleInput) (mailbox.StyleReport, error) {
+			if err := input.resolve(&input.CheckStyleInput.Text, &input.CheckStyleInput.HTML); err != nil {
+				return mailbox.StyleReport{}, err
+			}
+			return service.CheckStyle(ctx, input.CheckStyleInput)
+		})
 
 	add(server, "create_draft", "Save a new draft without sending it. Recipients must be allowlisted.", mutating,
-		service.CreateDraft)
+		func(ctx context.Context, input CreateDraftInput) (mailbox.DraftSummary, error) {
+			if err := input.resolve(&input.Outgoing.Text, &input.Outgoing.HTML); err != nil {
+				return mailbox.DraftSummary{}, err
+			}
+			return service.CreateDraft(ctx, input.Outgoing)
+		})
 	add(server, "create_reply_draft", "Save an in-thread reply as a draft without sending it. Recipients are chosen as in reply_to_message: cc/bcc add to the default recipients; pass to to replace them all.", mutating,
-		service.CreateReplyDraft)
+		func(ctx context.Context, input CreateReplyDraftInput) (mailbox.DraftSummary, error) {
+			if err := input.resolve(&input.ReplyInput.Text, &input.ReplyInput.HTML); err != nil {
+				return mailbox.DraftSummary{}, err
+			}
+			return service.CreateReplyDraft(ctx, input.ReplyInput)
+		})
 	add(server, "update_draft", "Replace a draft's recipients, subject, body and attachments.", mutating,
 		func(ctx context.Context, input UpdateDraftInput) (mailbox.DraftSummary, error) {
+			if err := input.resolve(&input.Outgoing.Text, &input.Outgoing.HTML); err != nil {
+				return mailbox.DraftSummary{}, err
+			}
 			return service.UpdateDraft(ctx, input.DraftID, input.Outgoing)
 		})
 	add(server, "list_drafts", "List drafts.", readOnly,

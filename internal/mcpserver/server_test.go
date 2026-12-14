@@ -1,9 +1,14 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/mail"
 	"slices"
 	"strings"
 	"testing"
@@ -492,5 +497,317 @@ func TestSendToolsRefuseCheckpointHandoff(t *testing.T) {
 	}
 	if !strings.Contains(session.InitializeResult().Instructions, "bot check") {
 		t.Error("instructions do not mention the bot check rule")
+	}
+}
+
+// extractParts returns the text/plain and text/html parts of a raw RFC 5322 message.
+func extractParts(t *testing.T, raw []byte) (plain, htmlPart string) {
+	t.Helper()
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("parse MIME: %v\n%s", err, raw)
+	}
+	var walk func(ct string, body io.Reader)
+	walk = func(ct string, body io.Reader) {
+		mediaType, params, err := mime.ParseMediaType(ct)
+		if err != nil {
+			mediaType = "text/plain"
+		}
+		if strings.HasPrefix(mediaType, "multipart/") {
+			mr := multipart.NewReader(body, params["boundary"])
+			for {
+				p, err := mr.NextPart()
+				if err != nil {
+					return
+				}
+				walk(p.Header.Get("Content-Type"), p)
+			}
+		}
+		data, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch mediaType {
+		case "text/plain":
+			plain = string(data)
+		case "text/html":
+			htmlPart = string(data)
+		}
+	}
+	walk(msg.Header.Get("Content-Type"), msg.Body)
+	return plain, htmlPart
+}
+
+func TestBodyAliasesInSchema(t *testing.T) {
+	session, _ := connect(t)
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyTools := []string{
+		"send_email", "reply_to_message", "forward_message",
+		"create_draft", "create_reply_draft", "update_draft", "check_style",
+	}
+	wantDescs := map[string]string{
+		"html_body": "Alias of html; prefer html.",
+		"body_html": "Alias of html; prefer html.",
+		"text_body": "Alias of text; prefer text.",
+		"body_text": "Alias of text; prefer text.",
+	}
+	for _, tool := range tools.Tools {
+		raw, _ := json.Marshal(tool.InputSchema)
+		var schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := schema.Properties["body_type"]; has {
+			t.Errorf("%s must not have body_type in schema", tool.Name)
+		}
+		isBodyTool := slices.Contains(bodyTools, tool.Name)
+		for _, field := range []string{"body", "html_body", "body_html", "text_body", "body_text"} {
+			prop, has := schema.Properties[field]
+			if has != isBodyTool {
+				t.Errorf("%s: %s in schema = %v, want %v", tool.Name, field, has, isBodyTool)
+				continue
+			}
+			if !isBodyTool {
+				continue
+			}
+			if want, ok := wantDescs[field]; ok && prop.Description != want {
+				t.Errorf("%s.%s description = %q, want %q", tool.Name, field, prop.Description, want)
+			}
+			if field == "body" && prop.Description == "" {
+				t.Errorf("%s.body has no description", tool.Name)
+			}
+		}
+	}
+}
+
+func TestBodyAliasesMatchCanonicalMIME(t *testing.T) {
+	for _, tc := range []struct {
+		canonical string
+		aliases   []string
+		value     string
+	}{
+		{"html", []string{"html_body", "body_html"}, "<p>Hello <b>world</b></p>"},
+		{"text", []string{"text_body", "body_text"}, "Hello world"},
+	} {
+		session, fake := connect(t)
+		var base mailbox.SendResult
+		structured(t, call(t, session, "send_email", map[string]any{
+			"to": []string{"zach@hackclub.com"}, "subject": "alias check", tc.canonical: tc.value,
+		}), &base)
+		wantPlain, wantHTML := extractParts(t, fake.Sent()[0])
+
+		for _, alias := range tc.aliases {
+			t.Run(alias, func(t *testing.T) {
+				s, f := connect(t)
+				var res mailbox.SendResult
+				structured(t, call(t, s, "send_email", map[string]any{
+					"to": []string{"zach@hackclub.com"}, "subject": "alias check", alias: tc.value,
+				}), &res)
+				if len(f.Sent()) != 1 {
+					t.Fatalf("sent %d, want 1", len(f.Sent()))
+				}
+				gotPlain, gotHTML := extractParts(t, f.Sent()[0])
+				if gotPlain != wantPlain || gotHTML != wantHTML {
+					t.Errorf("%s MIME parts = (%q, %q), want (%q, %q)", alias, gotPlain, gotHTML, wantPlain, wantHTML)
+				}
+			})
+		}
+	}
+}
+
+func TestBodyAliasAutoDetectsHTMLOrText(t *testing.T) {
+	t.Run("html tags", func(t *testing.T) {
+		for _, value := range []string{
+			"<p>Hi</p>",
+			"Hi<br/>there",
+			`<a href="https://example.com">link</a>`,
+			"<div>Hi</div>",
+		} {
+			session, fake := connect(t)
+			var res mailbox.SendResult
+			structured(t, call(t, session, "send_email", map[string]any{
+				"to": []string{"zach@hackclub.com"}, "subject": "html", "body": value,
+			}), &res)
+			plain, htmlPart := extractParts(t, fake.Sent()[0])
+			if htmlPart == "" || plain == "" {
+				t.Errorf("body=%q: plain=%q html=%q, want both HTML and derived text", value, plain, htmlPart)
+			}
+		}
+	})
+
+	t.Run("plain text with angle brackets", func(t *testing.T) {
+		for _, value := range []string{
+			"Hi <name@example.com>",
+			"See <https://example.com/path?a=1>",
+			"Plain text only",
+		} {
+			session, fake := connect(t)
+			var res mailbox.SendResult
+			structured(t, call(t, session, "send_email", map[string]any{
+				"to": []string{"zach@hackclub.com"}, "subject": "text", "body": value,
+			}), &res)
+			plain, htmlPart := extractParts(t, fake.Sent()[0])
+			if htmlPart != "" {
+				t.Errorf("body=%q produced html part %q, want text only", value, htmlPart)
+			}
+			if strings.TrimSpace(plain) != value {
+				t.Errorf("body=%q: plain=%q, want %q", value, plain, value)
+			}
+		}
+	})
+}
+
+func TestBodyAliasConflictsRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"html and html_body", map[string]any{"html": "<p>a</p>", "html_body": "<p>b</p>"}, "pass html or html_body, not both"},
+		{"html and body_html", map[string]any{"html": "<p>a</p>", "body_html": "<p>b</p>"}, "pass html or body_html, not both"},
+		{"html_body and body_html", map[string]any{"html_body": "<p>a</p>", "body_html": "<p>b</p>"}, "pass html_body or body_html, not both"},
+		{"text and text_body", map[string]any{"text": "a", "text_body": "b"}, "pass text or text_body, not both"},
+		{"text and body_text", map[string]any{"text": "a", "body_text": "b"}, "pass text or body_text, not both"},
+		{"text_body and body_text", map[string]any{"text_body": "a", "body_text": "b"}, "pass text_body or body_text, not both"},
+		{"html and body as html", map[string]any{"html": "<p>a</p>", "body": "<p>b</p>"}, "pass html or body, not both"},
+		{"text and body as text", map[string]any{"text": "a", "body": "b"}, "pass text or body, not both"},
+		{"html_body and body as html", map[string]any{"html_body": "<p>a</p>", "body": "<p>b</p>"}, "pass html_body or body, not both"},
+		{"text_body and body as text", map[string]any{"text_body": "a", "body": "b"}, "pass text_body or body, not both"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session, fake := connect(t)
+			args := map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "conflict"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			res := call(t, session, "send_email", args)
+			if !res.IsError || !strings.Contains(text(res), tc.want) {
+				t.Fatalf("error=%v %q, want %q", res.IsError, text(res), tc.want)
+			}
+			if len(fake.Sent()) != 0 {
+				t.Fatalf("conflicting call sent %d messages", len(fake.Sent()))
+			}
+		})
+	}
+}
+
+func TestBodyAliasStyleChecked(t *testing.T) {
+	for name, body := range map[string]string{
+		"plain": "Done — shipped.",
+		"html":  "<p>Done — shipped.</p>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			session, fake := styleSession(t)
+			refused := call(t, session, "send_email", map[string]any{
+				"to": []string{"zach@hackclub.com"}, "subject": "hi", "body": body,
+			})
+			if !refused.IsError || !strings.Contains(text(refused), "em dash") || len(fake.Sent()) != 0 {
+				t.Fatalf("body=%q: error=%v %q, sent=%d", body, refused.IsError, text(refused), len(fake.Sent()))
+			}
+		})
+	}
+}
+
+func TestBodyAliasDoesNotBypassGate(t *testing.T) {
+	session, fake := connect(t)
+	for _, field := range []string{"to", "cc", "bcc"} {
+		args := map[string]any{
+			"to":      []string{"zach@hackclub.com"},
+			"subject": "hi",
+			"body":    "<p>hello</p>",
+		}
+		args[field] = []string{"stranger@example.com"}
+		blocked := call(t, session, "send_email", args)
+		if !blocked.IsError || !strings.Contains(text(blocked), "not allowed") {
+			t.Fatalf("%s: error=%v %q", field, blocked.IsError, text(blocked))
+		}
+	}
+	if len(fake.Sent()) != 0 {
+		t.Fatalf("delivered %d messages", len(fake.Sent()))
+	}
+	for _, req := range fake.Requests() {
+		if strings.Contains(req, "/send") {
+			t.Fatalf("blocked request reached Gmail send: %q", req)
+		}
+	}
+}
+
+func TestBodyAliasesAcrossAllSevenTools(t *testing.T) {
+	session, fake := styleSession(t)
+	inbound := fake.AddMessage("From: zach@hackclub.com\nTo: "+bot+"\nSubject: Q\nMessage-ID: <q1@x>\n\nQuestion?\n", "INBOX")
+
+	// 1. send_email
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "send_email", map[string]any{
+		"to": []string{"zach@hackclub.com"}, "subject": "s", "body": "<p>Send body</p>",
+	}), &sent)
+	if _, htmlPart := extractParts(t, fake.Sent()[0]); !strings.Contains(htmlPart, "Send body") {
+		t.Fatalf("send_email html = %q", htmlPart)
+	}
+
+	// 2. reply_to_message
+	structured(t, call(t, session, "reply_to_message", map[string]any{
+		"message_id": inbound, "html_body": "<p>Reply body</p>",
+	}), &sent)
+	if _, htmlPart := extractParts(t, fake.Sent()[1]); !strings.Contains(htmlPart, "Reply body") {
+		t.Fatalf("reply_to_message html = %q", htmlPart)
+	}
+
+	// 3. forward_message
+	structured(t, call(t, session, "forward_message", map[string]any{
+		"message_id": inbound, "to": []string{"zach@hackclub.com"}, "text_body": "Forward note",
+	}), &sent)
+	if plain, _ := extractParts(t, fake.Sent()[2]); !strings.Contains(plain, "Forward note") {
+		t.Fatalf("forward_message plain = %q", plain)
+	}
+
+	// 4. create_draft
+	var draft mailbox.DraftSummary
+	structured(t, call(t, session, "create_draft", map[string]any{
+		"to": []string{"zach@hackclub.com"}, "subject": "d", "body_html": "<p>Draft html</p>",
+	}), &draft)
+	var gotDraft mailbox.Draft
+	structured(t, call(t, session, "get_draft", map[string]any{"draft_id": draft.ID}), &gotDraft)
+	if !strings.Contains(gotDraft.Message.HTML, "Draft html") {
+		t.Fatalf("create_draft html = %q", gotDraft.Message.HTML)
+	}
+
+	// 5. update_draft
+	structured(t, call(t, session, "update_draft", map[string]any{
+		"draft_id": draft.ID, "to": []string{"zach@hackclub.com"}, "subject": "d2", "body_text": "Updated text",
+	}), &draft)
+	structured(t, call(t, session, "get_draft", map[string]any{"draft_id": draft.ID}), &gotDraft)
+	if !strings.Contains(gotDraft.Message.Text, "Updated text") {
+		t.Fatalf("update_draft text = %q", gotDraft.Message.Text)
+	}
+
+	// 6. create_reply_draft
+	var replyDraft mailbox.DraftSummary
+	structured(t, call(t, session, "create_reply_draft", map[string]any{
+		"message_id": inbound, "body": "Reply draft text",
+	}), &replyDraft)
+	structured(t, call(t, session, "get_draft", map[string]any{"draft_id": replyDraft.ID}), &gotDraft)
+	if !strings.Contains(gotDraft.Message.Text, "Reply draft text") {
+		t.Fatalf("create_reply_draft text = %q", gotDraft.Message.Text)
+	}
+
+	// 7. check_style (with body, and draft_id + body conflict)
+	var report mailbox.StyleReport
+	structured(t, call(t, session, "check_style", map[string]any{
+		"to": []string{"zach@hackclub.com"}, "body": "<p>Done — shipped.</p>",
+	}), &report)
+	if !report.WouldRefuse || len(report.Findings) != 1 || report.Findings[0].Rule != "em_dash" {
+		t.Fatalf("check_style report = %#v", report)
+	}
+	if res := call(t, session, "check_style", map[string]any{"draft_id": draft.ID, "body": "x"}); !res.IsError {
+		t.Fatalf("check_style draft_id+body should fail, got %#v", res)
 	}
 }
