@@ -287,7 +287,7 @@ func New(service *mailbox.Service, version string) *mcp.Server {
 			input.Outgoing.StyleOverride = input.StyleOverride
 			return service.Send(ctx, input.Outgoing)
 		})
-	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject."+styleHelp, outbound,
+	add(server, "reply_to_message", "Reply in-thread to a message. Recipients default to the sender, or the Reply-To address (plus original To/Cc with reply_all); when the sender is one of the owner's configured addresses, any other allowlisted owner address in the original To or Cc is also added to To; when the message was sent by this mailbox, they default to its Reply-To, else its original To. cc/bcc add to the default recipients (with reply_all, cc is merged into the reply-all Cc); pass to to replace them all. The original is quoted unless omit_quote is set. Text and/or HTML body, attachments as in send_email. Pass archive_thread to archive the thread once the reply is sent. The result lists the delivered to/cc/bcc/subject."+styleHelp, outbound,
 		func(ctx context.Context, input ReplyToMessageInput) (mailbox.SendResult, error) {
 			if err := input.resolve(&input.ReplyInput.Text, &input.ReplyInput.HTML); err != nil {
 				return mailbox.SendResult{}, err

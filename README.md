@@ -79,9 +79,12 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
   every reply. They are still in `headers` with `include_headers`.
 - `get_attachment` takes `offset` and `length` to download a large file in pieces. Follow
   `next_offset` until it is absent. Use 5 MiB pieces through a proxy such as PDW.
-- `reply_to_message` answers the sender, or the `Reply-To` address. Replying to a message this
-  mailbox sent goes to that message's `Reply-To`, else its `To`, so no `to` is needed to follow
-  up on the bot's own email.
+- `reply_to_message` answers the sender, or the `Reply-To` address. When `OWNER_ADDRESSES` is
+  configured and the original sender is in that set, `reply_to_message` and `create_reply_draft`
+  also add every other allowlisted owner address from the original `To` or `Cc` to the reply's
+  `To` (non-owner recipients are never added; `reply_all` keeps its meaning; an explicit `to`
+  still replaces everything). Replying to a message this mailbox sent goes to that message's
+  `Reply-To`, else its `To`, so no `to` is needed to follow up on the bot's own email.
 - On `reply_to_message` and `create_reply_draft`, `cc` and `bcc` add to the default recipients;
   they do not replace them. With `reply_all`, an explicit `cc` is merged into the reply-all `Cc`
   (duplicates removed). Only an explicit `to` replaces the default recipients, including the
@@ -176,6 +179,7 @@ Clients, hashed codes and tokens, and the Google token are stored in `DATA_DIR/s
 | `MCP_SECRET` | required, 24 or more characters | Admin login and approval of MCP clients |
 | `ALLOWED_RECIPIENTS` | empty (sending disabled) | Comma-separated bare addresses the bot may send to |
 | `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash, a Gmail message id or a bot-check handoff, warned for other findings (see MCP tools). Does not affect the allowlist |
+| `OWNER_ADDRESSES` | empty (disabled) | Comma-separated bare addresses belonging to the owner. When replying without an explicit `to` to a message from one of them, any other allowlisted owner address in the original `To` or `Cc` is added to the reply's `To`. Does not affect the allowlist |
 | `MAILBOX_ADDRESS` | `zrl-bot@hackclub.com` | The only Google account the server will use |
 | `PUBLIC_URL` | `http://<ADDR>` | Public origin; must be HTTPS unless loopback |
 | `ADDR` | `127.0.0.1:8080` (`0.0.0.0:8080` in Docker) | Listen address |

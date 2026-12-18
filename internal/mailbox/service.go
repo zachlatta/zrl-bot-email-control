@@ -44,6 +44,12 @@ type Config struct {
 	// warned about for other style findings (style.go). It never adds a
 	// recipient or touches the allowlist.
 	StyleChecked []string
+	// OwnerAddresses lists the owner's own addresses (OWNER_ADDRESSES).
+	// When replying without an explicit to to a message whose sender is in
+	// this set, any other allowlisted owner address in the original To or
+	// Cc is added to the reply's To. It never adds non-owner recipients or
+	// touches the allowlist.
+	OwnerAddresses []string
 	// Gmail returns an authorized client for the mailbox.
 	Gmail func(context.Context) (*gmail.Service, error)
 }

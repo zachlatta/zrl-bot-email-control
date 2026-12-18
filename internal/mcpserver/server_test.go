@@ -308,6 +308,43 @@ func TestReplyToolCcKeepsDefaultTo(t *testing.T) {
 	}
 }
 
+func TestReplyToolIncludesOtherOwnerAddresses(t *testing.T) {
+	fake := gmailfake.New(t, bot)
+	allow, _ := recipients.ParseAllowlist("owner-a@example.com,owner-b@example.com")
+	service := mailbox.New(mailbox.Config{
+		Address:        bot,
+		Allowlist:      allow,
+		OwnerAddresses: []string{"owner-a@example.com", "owner-b@example.com"},
+		Gmail:          func(context.Context) (*gmail.Service, error) { return fake.Service(t), nil },
+	})
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = New(service, "test").Run(ctx, serverTransport) }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	if desc := toolDescription(t, session, "reply_to_message"); !strings.Contains(desc, "owner") {
+		t.Errorf("reply_to_message description does not mention owner addresses: %q", desc)
+	}
+
+	id := fake.AddMessage("From: owner-a@example.com\nTo: "+bot+", owner-b@example.com\nSubject: task\nMessage-ID: <o-mcp@x>\nContent-Type: text/plain\n\nDo it\n", "INBOX")
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "reply_to_message", map[string]any{"message_id": id, "text": "Done."}), &sent)
+	if !slices.Equal(sent.To, []string{"owner-a@example.com", "owner-b@example.com"}) {
+		t.Fatalf("reply = %#v", sent)
+	}
+
+	var draft mailbox.DraftSummary
+	structured(t, call(t, session, "create_reply_draft", map[string]any{"message_id": id, "text": "Draft."}), &draft)
+	if draft.To != "owner-a@example.com, owner-b@example.com" {
+		t.Fatalf("draft = %#v", draft)
+	}
+}
+
 func TestGetMessageAcceptsIDAlias(t *testing.T) {
 	session, fake := connect(t)
 	id := fake.AddMessage("From: zach@hackclub.com\nTo: zrl-bot@hackclub.com\nSubject: alias\nContent-Type: text/plain\n\nhi\n", "INBOX")

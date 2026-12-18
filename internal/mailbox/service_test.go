@@ -1278,3 +1278,175 @@ func TestReplyWithCcOrBccBlocksStrangers(t *testing.T) {
 		})
 	}
 }
+
+func newServiceWithOwners(t *testing.T, allowed string, owners ...string) (*Service, *gmailfake.Server) {
+	t.Helper()
+	fake := gmailfake.New(t, bot)
+	allow, err := recipients.ParseAllowlist(allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := New(Config{
+		Address:        bot,
+		Allowlist:      allow,
+		OwnerAddresses: owners,
+		Gmail: func(context.Context) (*gmail.Service, error) {
+			return fake.Service(t), nil
+		},
+	})
+	return service, fake
+}
+
+func TestReplyOwnerAddresses(t *testing.T) {
+	const (
+		ownerA   = "owner-a@example.com"
+		ownerB   = "owner-b@example.com"
+		coworker = "coworker@example.com"
+		stranger = "stranger@example.com"
+	)
+
+	t.Run("owner-A with To [bot, owner-B] delivers to both owner-A and owner-B", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o1@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA, ownerB}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s %s] cc=[]", result.To, result.Cc, ownerA, ownerB)
+		}
+	})
+
+	t.Run("third party in Cc is not added (allowlisted or stranger)", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB+","+coworker, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nCc: "+coworker+", "+stranger+"\nSubject: Task\nMessage-ID: <o2@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA, ownerB}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s %s] cc=[]", result.To, result.Cc, ownerA, ownerB)
+		}
+	})
+
+	t.Run("explicit to overrides everything", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o3@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, To: []string{ownerA}, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s] cc=[]", result.To, result.Cc, ownerA)
+		}
+	})
+
+	t.Run("owner set unset keeps existing behavior", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o4@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s] cc=[]", result.To, result.Cc, ownerA)
+		}
+	})
+
+	t.Run("owner-B not allowlisted is skipped", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o5@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s] cc=[]", result.To, result.Cc, ownerA)
+		}
+	})
+
+	t.Run("create_reply_draft includes other allowlisted owner address", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o6@x>\n\nDo it.\n", "INBOX")
+		draft, err := service.CreateReplyDraft(t.Context(), ReplyInput{MessageID: id, Text: "Draft."})
+		if err != nil {
+			t.Fatalf("CreateReplyDraft: %v", err)
+		}
+		if draft.To != ownerA+", "+ownerB {
+			t.Fatalf("draft.To = %q, want %q", draft.To, ownerA+", "+ownerB)
+		}
+	})
+
+	t.Run("owner-B in Cc is added to To", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+"\nCc: "+ownerB+"\nSubject: Task\nMessage-ID: <o7@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA, ownerB}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s %s] cc=[]", result.To, result.Cc, ownerA, ownerB)
+		}
+	})
+
+	t.Run("case-insensitivity, display names, and deduplication", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: Owner A <OWNER-A@Example.com>\nTo: Bot <"+bot+">, Owner B <Owner-B@Example.com>, "+ownerA+"\nCc: OWNER-B@EXAMPLE.COM\nSubject: Task\nMessage-ID: <o8@x>\n\nDo it.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Cc: []string{"owner-b@example.com"}, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if len(result.To) != 2 || !strings.EqualFold(result.To[0], ownerA) || !strings.EqualFold(result.To[1], ownerB) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want 2 deduped owner addresses and empty cc", result.To, result.Cc)
+		}
+	})
+
+	t.Run("original sender not in owner set does not add owner addresses", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB+","+coworker, ownerA, ownerB)
+		id := fake.AddMessage("From: "+coworker+"\nTo: "+bot+", "+ownerA+"\nCc: "+ownerB+"\nSubject: Task\nMessage-ID: <o9@x>\n\nHi.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{coworker}) || len(result.Cc) != 0 {
+			t.Fatalf("to=%v cc=%v, want to=[%s] cc=[]", result.To, result.Cc, coworker)
+		}
+	})
+
+	t.Run("reply_all keeps its meaning and does not duplicate owner-B in Cc", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB+","+coworker, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nCc: "+coworker+"\nSubject: Task\nMessage-ID: <o10@x>\n\nHi.\n", "INBOX")
+		result, err := service.Reply(t.Context(), ReplyInput{MessageID: id, ReplyAll: true, Text: "Done."})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if !slices.Equal(result.To, []string{ownerA, ownerB}) || !slices.Equal(result.Cc, []string{coworker}) {
+			t.Fatalf("to=%v cc=%v, want to=[%s %s] cc=[%s]", result.To, result.Cc, ownerA, ownerB, coworker)
+		}
+	})
+
+	t.Run("reply_all still blocks non-allowlisted recipients", func(t *testing.T) {
+		service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+		id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nCc: "+stranger+"\nSubject: Task\nMessage-ID: <o11@x>\n\nHi.\n", "INBOX")
+		_, err := service.Reply(t.Context(), ReplyInput{MessageID: id, ReplyAll: true, Text: "Done."})
+		assertBlocked(t, fake, err)
+	})
+
+	t.Run("stranger in explicit To, Cc, or Bcc is still blocked with owner addresses set", func(t *testing.T) {
+		for name, input := range map[string]ReplyInput{
+			"to":  {To: []string{stranger}},
+			"cc":  {Cc: []string{stranger}},
+			"bcc": {Bcc: []string{stranger}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				service, fake := newServiceWithOwners(t, ownerA+","+ownerB, ownerA, ownerB)
+				id := fake.AddMessage("From: "+ownerA+"\nTo: "+bot+", "+ownerB+"\nSubject: Task\nMessage-ID: <o12@x>\n\nHi.\n", "INBOX")
+				input.MessageID, input.Text = id, "ok"
+				_, err := service.Reply(t.Context(), input)
+				assertBlocked(t, fake, err)
+				_, err = service.CreateReplyDraft(t.Context(), input)
+				assertBlocked(t, fake, err)
+			})
+		}
+	})
+}

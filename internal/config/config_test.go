@@ -53,6 +53,7 @@ func TestRejectsUnsafeConfig(t *testing.T) {
 		"bad allowlist":    {"MCP_SECRET": secret, "ALLOWED_RECIPIENTS": "Zach <zach@hackclub.com>"},
 		"bad mailbox":      {"MCP_SECRET": secret, "MAILBOX_ADDRESS": "nope"},
 		"bad style list":   {"MCP_SECRET": secret, "STYLE_CHECKED_RECIPIENTS": "Zach <zach@hackclub.com>"},
+		"bad owner list":   {"MCP_SECRET": secret, "OWNER_ADDRESSES": "Zach <zach@hackclub.com>"},
 		"public http":      {"MCP_SECRET": secret, "PUBLIC_URL": "http://mail.example.com"},
 		"public with path": {"MCP_SECRET": secret, "PUBLIC_URL": "https://mail.example.com/sub"},
 	} {
@@ -73,5 +74,19 @@ func TestStyleCheckedRecipients(t *testing.T) {
 	cfg, err = Load(env(map[string]string{"MCP_SECRET": secret}))
 	if err != nil || len(cfg.StyleCheckedRecipients) != 0 {
 		t.Fatalf("default style-checked = %v, %v", cfg.StyleCheckedRecipients, err)
+	}
+}
+
+func TestOwnerAddresses(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"MCP_SECRET": secret, "OWNER_ADDRESSES": " Owner-B@Example.com, owner-a@example.org "}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.OwnerAddresses, ",") != "owner-a@example.org,owner-b@example.com" {
+		t.Fatalf("owner addresses = %v", cfg.OwnerAddresses)
+	}
+	cfg, err = Load(env(map[string]string{"MCP_SECRET": secret}))
+	if err != nil || len(cfg.OwnerAddresses) != 0 {
+		t.Fatalf("default owner addresses = %v, %v", cfg.OwnerAddresses, err)
 	}
 }

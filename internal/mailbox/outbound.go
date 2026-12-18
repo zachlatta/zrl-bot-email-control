@@ -220,7 +220,7 @@ func (s *Service) Send(ctx context.Context, outgoing Outgoing) (SendResult, erro
 type ReplyInput struct {
 	MessageID       string            `json:"message_id" jsonschema:"ID of the message being replied to."`
 	ReplyAll        bool              `json:"reply_all,omitempty" jsonschema:"Also include the original To and Cc recipients (as Cc). An explicit cc is merged in."`
-	To              []string          `json:"to,omitempty" jsonschema:"Replace the default recipients (and reply_all) with these. Omit to reply to the sender."`
+	To              []string          `json:"to,omitempty" jsonschema:"Replace the default recipients (and reply_all) with these. Omit to reply to the sender (plus any other allowlisted owner address in the original To/Cc when the sender is an owner)."`
 	Cc              []string          `json:"cc,omitempty" jsonschema:"Added to the default recipients; does not replace them."`
 	Bcc             []string          `json:"bcc,omitempty" jsonschema:"Added to the default recipients; does not replace them."`
 	Text            string            `json:"text,omitempty" jsonschema:"Plain-text body. With html, optional: when omitted it is made from the HTML (links keep their URLs)."`
@@ -297,6 +297,13 @@ func (s *Service) replyOutgoing(ctx context.Context, service *gmail.Service, inp
 			outgoing.To = addressesOf(headers["to"])
 		default:
 			outgoing.To = from
+		}
+		if slices.ContainsFunc(from, s.isOwner) {
+			for _, addr := range slices.Concat(addressesOf(headers["to"]), addressesOf(headers["cc"])) {
+				if s.isOwner(addr) && s.cfg.Allowlist.Allowed(addr) {
+					outgoing.To = append(outgoing.To, addr)
+				}
+			}
 		}
 		outgoing.To = s.withoutSelf(dedupe(outgoing.To, nil))
 		if len(outgoing.To) > 0 {
@@ -621,6 +628,12 @@ func dedupe(values, exclude []string) []string {
 
 func (s *Service) withoutSelf(values []string) []string {
 	return slices.DeleteFunc(values, func(v string) bool { return strings.EqualFold(v, s.cfg.Address) })
+}
+
+func (s *Service) isOwner(address string) bool {
+	return slices.ContainsFunc(s.cfg.OwnerAddresses, func(owner string) bool {
+		return strings.EqualFold(owner, address)
+	})
 }
 
 // zachLocation is Zach's zone: reply attributions and every returned date use it.

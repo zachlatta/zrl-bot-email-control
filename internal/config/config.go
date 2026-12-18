@@ -20,12 +20,16 @@ type Config struct {
 	// StyleCheckedRecipients are Zach's own addresses. Sends to them are
 	// style-checked (see mailbox/style.go). It has no effect on the allowlist.
 	StyleCheckedRecipients []string
-	Secret                 string
-	PublicURL              string
-	Addr                   string
-	DataDir                string
-	GoogleClientJSON       string
-	Version                string
+	// OwnerAddresses are the owner's own addresses. When a message is from
+	// one of them, default replies also reach any other allowlisted owner
+	// address in the original To or Cc. It has no effect on the allowlist.
+	OwnerAddresses   []string
+	Secret           string
+	PublicURL        string
+	Addr             string
+	DataDir          string
+	GoogleClientJSON string
+	Version          string
 }
 
 // Load reads configuration through getenv (os.Getenv in production).
@@ -62,6 +66,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("STYLE_CHECKED_RECIPIENTS: %w", err)
 	}
 	cfg.StyleCheckedRecipients = styleChecked.Addresses()
+	ownerAddresses, err := recipients.ParseAllowlist(getenv("OWNER_ADDRESSES"))
+	if err != nil {
+		return Config{}, fmt.Errorf("OWNER_ADDRESSES: %w", err)
+	}
+	cfg.OwnerAddresses = ownerAddresses.Addresses()
 	if err := checkPublicURL(cfg.PublicURL); err != nil {
 		return Config{}, err
 	}
