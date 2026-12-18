@@ -90,3 +90,17 @@ func TestOwnerAddresses(t *testing.T) {
 		t.Fatalf("default owner addresses = %v, %v", cfg.OwnerAddresses, err)
 	}
 }
+
+// Address lists other than ALLOWED_RECIPIENTS do not affect the allowlist, so
+// their errors must not call the bad entry "allowlisted".
+func TestAddressListErrorsNameTheVariable(t *testing.T) {
+	for _, name := range []string{"ALLOWED_RECIPIENTS", "STYLE_CHECKED_RECIPIENTS", "OWNER_ADDRESSES"} {
+		_, err := Load(env(map[string]string{"MCP_SECRET": secret, name: "Zach <zach@hackclub.com>"}))
+		if err == nil {
+			t.Fatalf("%s: Load succeeded", name)
+		}
+		if !strings.HasPrefix(err.Error(), name+": ") || strings.Contains(err.Error(), "allowlisted") {
+			t.Errorf("%s: error = %q", name, err)
+		}
+	}
+}

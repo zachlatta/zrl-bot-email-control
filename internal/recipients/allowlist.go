@@ -40,7 +40,7 @@ func ParseAllowlist(raw string) (*Allowlist, error) {
 		}
 		parsed, err := mail.ParseAddress(part)
 		if err != nil || parsed.Name != "" || !strings.EqualFold(parsed.Address, part) {
-			return nil, fmt.Errorf("invalid allowlisted address %q: must be a bare email address", part)
+			return nil, fmt.Errorf("invalid address %q: must be a bare email address", part)
 		}
 		list.addresses[strings.ToLower(parsed.Address)] = struct{}{}
 	}

@@ -79,12 +79,12 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
   every reply. They are still in `headers` with `include_headers`.
 - `get_attachment` takes `offset` and `length` to download a large file in pieces. Follow
   `next_offset` until it is absent. Use 5 MiB pieces through a proxy such as PDW.
-- `reply_to_message` answers the sender, or the `Reply-To` address. When `OWNER_ADDRESSES` is
-  configured and the original sender is in that set, `reply_to_message` and `create_reply_draft`
-  also add every other allowlisted owner address from the original `To` or `Cc` to the reply's
-  `To` (non-owner recipients are never added; `reply_all` keeps its meaning; an explicit `to`
-  still replaces everything). Replying to a message this mailbox sent goes to that message's
-  `Reply-To`, else its `To`, so no `to` is needed to follow up on the bot's own email.
+- `reply_to_message` answers the sender, or the `Reply-To` address. Replying to a message this
+  mailbox sent goes to that message's `Reply-To`, else its `To`, so no `to` is needed to follow
+  up on the bot's own email. When `OWNER_ADDRESSES` is configured and the original sender is in
+  that set, `reply_to_message` and `create_reply_draft` also add every other allowlisted owner
+  address from the original `To` or `Cc` to the reply's `To` (non-owner recipients are never
+  added; `reply_all` keeps its meaning; an explicit `to` still replaces everything).
 - On `reply_to_message` and `create_reply_draft`, `cc` and `bcc` add to the default recipients;
   they do not replace them. With `reply_all`, an explicit `cc` is merged into the reply-all `Cc`
   (duplicates removed). Only an explicit `to` replaces the default recipients, including the
