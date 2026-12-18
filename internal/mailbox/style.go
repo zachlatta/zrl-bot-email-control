@@ -81,7 +81,10 @@ var (
 	handoff = regexp.MustCompile(`(?i)\bcomplete\b[^.!?\n]{0,80}\byourself\b|\bfinish (?:it|(?:the|your) \w+) yourself\b|\byou can (?:complete|finish)\b|\bfinish it here\b|\bbuy now directly\b|\bplace (?:the|your) order yourself\b|\bI (?:could not|couldn['’]t|was unable to|was not able to|wasn['’]t able to) (?:finish placing|submit)\b|(?:^|[.!?]\s+)to finish (?:placing|the (?:order|purchase|checkout|booking|form))\b|\byourself to (?:pass|solve|clear|get past)\b`)
 	// decisionAsk matches a request for a one-word reply, such as `Reply "yes"`,
 	// `reply yes`, `reply "no"`, `answer yes or no`, with straight or curly quotes.
-	decisionAsk = regexp.MustCompile(`(?i)\b(?:reply|respond|answer)\s+(?:with\s+)?(?:["'“‘` + "`" + `](?:yes|no|ok|okay|go|approve|approved|confirm|confirmed|proceed)["'”’` + "`" + `]|(?:yes|no)(?:\s*(?:/|or)\s*(?:yes|no))?\b)`)
+	// Unquoted "no" only matches inside yes/no pairs or before a clear ask boundary
+	// (end of text, punctuation, "if" or "to"), so phrases like "reply no later
+	// than Friday", "respond no matter what" or "answer no questions" do not fire.
+	decisionAsk = regexp.MustCompile(`(?i)\b(?:reply|respond|answer)\s+(?:with\s+)?(?:["'“‘` + "`" + `](?:yes|no|ok|okay|go|approve|approved|confirm|confirmed|proceed)["'”’` + "`" + `]|(?:yes(?:\s*(?:/|or)\s*no)?|no\s*(?:/|or)\s*yes)\b|no(?:$|[.!?,;:]|\s+(?:if|to)\b))`)
 )
 
 // unsolvedBotCheck reports whether text mentions a bot check other than as

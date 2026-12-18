@@ -669,10 +669,12 @@ func TestStyleBuriedDecisionPassesWhenUpFrontOrReport(t *testing.T) {
 	upFront := `Reply "yes" if you want me to proceed with the extra $40 shipping. ` + longBody
 	longReport := longBody + " Everything completed normally and the summary is attached."
 	approveButtonHTML := "<p>" + longBody + `</p><p><a href="https://example.com/approve">Approve</a></p>`
+	deadlineReport := longBody + " Please reply no later than Friday with any questions."
 	cases := map[string][3]string{
 		"ask in first sentence": {"Shipping approval", upFront, ""},
 		"long report no ask":    {"Weekly report", longReport, ""},
 		"report approve button": {"Weekly report", "", approveButtonHTML},
+		"report no later than":  {"Weekly report", deadlineReport, ""},
 	}
 	for name, parts := range cases {
 		for path, send := range zachSends(t, parts[0], parts[1], parts[2]) {
@@ -691,23 +693,26 @@ func TestStyleBuriedDecisionPatterns(t *testing.T) {
 	after80 := fillerWords(80) + " "
 	within80 := fillerWords(79) + " "
 	for value, want := range map[string]bool{
-		after80 + `Reply "yes" if you want me to proceed.`:          true,
-		after80 + `reply yes to approve.`:                           true,
-		after80 + `reply "no" to cancel.`:                           true,
-		after80 + `reply no if you want to skip.`:                   true,
-		after80 + `Answer yes or no.`:                               true,
-		after80 + `ANSWER "YES" OR "NO".`:                           true,
-		after80 + "Reply \u201cyes\u201d to confirm.":               true,
-		after80 + "Reply \u2018no\u2019 to stop.":                   true,
-		after80 + `Reply with "yes" to buy it.`:                     true,
-		after80 + `Respond yes or no by Friday.`:                    true,
-		within80 + `Reply "yes" if you want me to proceed.`:         false,
-		`Reply "yes" to proceed. ` + after80 + `Reply "yes" again.`: false,
-		after80 + `He replied yes yesterday.`:                       false,
-		after80 + `She answered no on Monday.`:                      false,
-		after80 + `I will reply yesterday's notes.`:                 false,
-		after80 + `They will reply nothing until Tuesday.`:          false,
-		after80 + `Click Approve below to continue.`:                false,
+		after80 + `Reply "yes" if you want me to proceed.`:                true,
+		after80 + `reply yes to approve.`:                                 true,
+		after80 + `reply "no" to cancel.`:                                 true,
+		after80 + `reply no if you want to skip.`:                         true,
+		after80 + `Answer yes or no.`:                                     true,
+		after80 + `ANSWER "YES" OR "NO".`:                                 true,
+		after80 + "Reply \u201cyes\u201d to confirm.":                     true,
+		after80 + "Reply \u2018no\u2019 to stop.":                         true,
+		after80 + `Reply with "yes" to buy it.`:                           true,
+		after80 + `Respond yes or no by Friday.`:                          true,
+		within80 + `Reply "yes" if you want me to proceed.`:               false,
+		`Reply "yes" to proceed. ` + after80 + `Reply "yes" again.`:       false,
+		after80 + `He replied yes yesterday.`:                             false,
+		after80 + `She answered no on Monday.`:                            false,
+		after80 + `I will reply yesterday's notes.`:                       false,
+		after80 + `They will reply nothing until Tuesday.`:                false,
+		after80 + `Click Approve below to continue.`:                      false,
+		after80 + `Please reply no later than Friday with any questions.`: false,
+		after80 + `I will respond no matter what.`:                        false,
+		after80 + `The vendor will answer no questions by phone.`:         false,
 	} {
 		got := slices.ContainsFunc(scanStyle([]string{value}, nil), func(f StyleFinding) bool {
 			return f.Rule == "buried_decision" && f.Blocks
