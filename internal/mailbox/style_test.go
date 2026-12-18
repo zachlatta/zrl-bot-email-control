@@ -634,3 +634,140 @@ func TestCheckpointOverrideDoesNotBypassGate(t *testing.T) {
 		})
 	}
 }
+
+const buriedDecisionFix = "Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow."
+
+func fillerWords(n int) string {
+	words := make([]string, n)
+	for i := range n {
+		words[i] = fmt.Sprintf("detail%d", i+1)
+	}
+	return strings.Join(words, " ") + "."
+}
+
+func TestStyleRefusesBuriedDecisionToZach(t *testing.T) {
+	preamble := fillerWords(299)
+	buriedText := preamble + ` Reply "yes" if you want me to proceed with the extra $40 shipping.`
+	buriedHTML := "<p>" + preamble + `</p><p>Reply &ldquo;yes&rdquo; if you want me to proceed with the extra $40 shipping.</p>`
+	bodies := map[string][3]string{
+		"text at word 300": {"Shipping approval", buriedText, ""},
+		"html at word 300": {"Shipping approval", "", buriedHTML},
+	}
+	for body, parts := range bodies {
+		for path, send := range zachSends(t, parts[0], parts[1], parts[2]) {
+			t.Run(body+"/"+path, func(t *testing.T) {
+				service, fake := styleService(t)
+				_, err := send(service, fake, "")
+				assertStyleRefused(t, fake, err, "buried decision", buriedDecisionFix)
+			})
+		}
+	}
+}
+
+func TestStyleBuriedDecisionPassesWhenUpFrontOrReport(t *testing.T) {
+	longBody := fillerWords(299)
+	upFront := `Reply "yes" if you want me to proceed with the extra $40 shipping. ` + longBody
+	longReport := longBody + " Everything completed normally and the summary is attached."
+	approveButtonHTML := "<p>" + longBody + `</p><p><a href="https://example.com/approve">Approve</a></p>`
+	cases := map[string][3]string{
+		"ask in first sentence": {"Shipping approval", upFront, ""},
+		"long report no ask":    {"Weekly report", longReport, ""},
+		"report approve button": {"Weekly report", "", approveButtonHTML},
+	}
+	for name, parts := range cases {
+		for path, send := range zachSends(t, parts[0], parts[1], parts[2]) {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				service, fake := styleService(t)
+				result, err := send(service, fake, "")
+				if err != nil || len(fake.Sent()) != 1 || len(result.Warnings) != 0 {
+					t.Fatalf("err=%v sent=%d warnings=%q", err, len(fake.Sent()), result.Warnings)
+				}
+			})
+		}
+	}
+}
+
+func TestStyleBuriedDecisionPatterns(t *testing.T) {
+	after80 := fillerWords(80) + " "
+	within80 := fillerWords(79) + " "
+	for value, want := range map[string]bool{
+		after80 + `Reply "yes" if you want me to proceed.`:          true,
+		after80 + `reply yes to approve.`:                           true,
+		after80 + `reply "no" to cancel.`:                           true,
+		after80 + `reply no if you want to skip.`:                   true,
+		after80 + `Answer yes or no.`:                               true,
+		after80 + `ANSWER "YES" OR "NO".`:                           true,
+		after80 + "Reply \u201cyes\u201d to confirm.":               true,
+		after80 + "Reply \u2018no\u2019 to stop.":                   true,
+		after80 + `Reply with "yes" to buy it.`:                     true,
+		after80 + `Respond yes or no by Friday.`:                    true,
+		within80 + `Reply "yes" if you want me to proceed.`:         false,
+		`Reply "yes" to proceed. ` + after80 + `Reply "yes" again.`: false,
+		after80 + `He replied yes yesterday.`:                       false,
+		after80 + `She answered no on Monday.`:                      false,
+		after80 + `I will reply yesterday's notes.`:                 false,
+		after80 + `They will reply nothing until Tuesday.`:          false,
+		after80 + `Click Approve below to continue.`:                false,
+	} {
+		got := slices.ContainsFunc(scanStyle([]string{value}, nil), func(f StyleFinding) bool {
+			return f.Rule == "buried_decision" && f.Blocks
+		})
+		if got != want {
+			t.Errorf("buried_decision(%q) = %v, want %v", value[max(0, len(value)-60):], got, want)
+		}
+	}
+}
+
+func TestStyleOverrideSendsBuriedDecision(t *testing.T) {
+	body := fillerWords(299) + ` Reply "yes" if you want me to proceed.`
+	reason := "Zach asked for the full breakdown before the prompt"
+	for path, send := range zachSends(t, "Shipping approval", body, "") {
+		t.Run(path, func(t *testing.T) {
+			service, fake := styleService(t)
+			result, err := send(service, fake, reason)
+			if err != nil {
+				t.Fatalf("send with override: %v", err)
+			}
+			if len(fake.Sent()) != 1 {
+				t.Fatalf("sent %d, want 1", len(fake.Sent()))
+			}
+			joined := strings.Join(result.Warnings, "\n")
+			for _, want := range []string{"buried decision", "style_override", reason} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("warnings %q do not mention %q", result.Warnings, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckStyleReportsBuriedDecision(t *testing.T) {
+	service, fake := styleService(t)
+	buried := fillerWords(299) + ` Reply "yes" if you want me to proceed.`
+	report, err := service.CheckStyle(t.Context(), CheckStyleInput{To: []string{"zach@hackclub.com"}, Text: buried})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.WouldRefuse || len(report.Findings) != 1 || report.Findings[0].Rule != "buried_decision" || !report.Findings[0].Blocks || report.Findings[0].Fix != buriedDecisionFix {
+		t.Fatalf("report = %#v", report)
+	}
+	if len(fake.Sent()) != 0 {
+		t.Fatalf("check_style sent %d messages", len(fake.Sent()))
+	}
+}
+
+func TestBuriedDecisionOverrideDoesNotBypassGate(t *testing.T) {
+	buried := fillerWords(299) + ` Reply "yes" if you want me to proceed.`
+	for name, outgoing := range map[string]Outgoing{
+		"to":  {To: []string{"someone@example.com"}},
+		"cc":  {To: []string{"zach@hackclub.com"}, Cc: []string{"someone@example.com"}},
+		"bcc": {To: []string{"zach@hackclub.com"}, Bcc: []string{"someone@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, fake := styleService(t)
+			outgoing.Subject, outgoing.Text, outgoing.StyleOverride = "Approval", buried, "needed full breakdown"
+			_, err := service.Send(t.Context(), outgoing)
+			assertBlocked(t, fake, err)
+		})
+	}
+}

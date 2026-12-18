@@ -17,20 +17,24 @@ import (
 )
 
 // Zach's writing rules for mail to his own addresses (STYLE_CHECKED_RECIPIENTS).
-// An em dash, a Gmail message id, or handing Zach a checkout or form to
-// finish because of a bot check refuses the send until the agent rewrites it
-// or gives a style_override reason. Likely commit hashes, environment
-// variable names and home-directory paths can be false positives, so they
-// only warn: the mail is sent. Only what the agent wrote is checked, never
-// quoted or forwarded history the server added. None of this touches the
-// recipient gate.
+// An em dash, a Gmail message id, handing Zach a checkout or form to finish
+// because of a bot check, or burying a one-word decision ask deep in a long
+// body refuses the send until the agent rewrites it or gives a style_override
+// reason. Likely commit hashes, environment variable names and home-directory
+// paths can be false positives, so they only warn: the mail is sent. Only what
+// the agent wrote is checked, never quoted or forwarded history the server
+// added. None of this touches the recipient gate.
 
 // maxStyleExamples caps the examples listed per rule.
 const maxStyleExamples = 3
 
+// maxDecisionLeadWords is the maximum number of prose words allowed before the
+// first one-word decision ask in mail to Zach.
+const maxDecisionLeadWords = 80
+
 // StyleFinding is one rule broken in mail to Zach.
 type StyleFinding struct {
-	Rule     string   `json:"rule" jsonschema:"em_dash, gmail_message_id, checkpoint_handoff, commit_hash, env_var or home_path."`
+	Rule     string   `json:"rule" jsonschema:"em_dash, gmail_message_id, checkpoint_handoff, buried_decision, commit_hash, env_var or home_path."`
 	Blocks   bool     `json:"blocks" jsonschema:"True if this refuses a send to Zach (unless style_override is given)."`
 	Count    int      `json:"count"`
 	Examples []string `json:"examples,omitempty" jsonschema:"Up to 3 matches; for em dashes, the words around each one."`
@@ -75,6 +79,9 @@ var (
 	negated = regexp.MustCompile(`(?i)(?:\bnever|\bnot|n['’]t)\s*$`)
 	// handoff hands the step back to Zach.
 	handoff = regexp.MustCompile(`(?i)\bcomplete\b[^.!?\n]{0,80}\byourself\b|\bfinish (?:it|(?:the|your) \w+) yourself\b|\byou can (?:complete|finish)\b|\bfinish it here\b|\bbuy now directly\b|\bplace (?:the|your) order yourself\b|\bI (?:could not|couldn['’]t|was unable to|was not able to|wasn['’]t able to) (?:finish placing|submit)\b|(?:^|[.!?]\s+)to finish (?:placing|the (?:order|purchase|checkout|booking|form))\b|\byourself to (?:pass|solve|clear|get past)\b`)
+	// decisionAsk matches a request for a one-word reply, such as `Reply "yes"`,
+	// `reply yes`, `reply "no"`, `answer yes or no`, with straight or curly quotes.
+	decisionAsk = regexp.MustCompile(`(?i)\b(?:reply|respond|answer)\s+(?:with\s+)?(?:["'“‘` + "`" + `](?:yes|no|ok|okay|go|approve|approved|confirm|confirmed|proceed)["'”’` + "`" + `]|(?:yes|no)(?:\s*(?:/|or)\s*(?:yes|no))?\b)`)
 )
 
 // unsolvedBotCheck reports whether text mentions a bot check other than as
@@ -158,6 +165,16 @@ var styleRules = []styleRule{
 				out = append(out, excerpt(text, match[0], match[1]))
 			}
 			return out
+		}},
+	{name: "buried_decision", label: "buried decision ask", blocks: true,
+		refusal: "Not sent: do not bury a decision ask deep in a long email to Zach. Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow. Only if this layout is genuinely needed, send again with style_override set to the reason.",
+		fix:     "Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow.",
+		find: func(text string) []string {
+			match := decisionAsk.FindStringIndex(text)
+			if match == nil || len(strings.Fields(text[:match[0]])) < maxDecisionLeadWords {
+				return nil
+			}
+			return []string{excerpt(text, match[0], match[1])}
 		}},
 	{name: "commit_hash", label: "likely commit hash or hex id",
 		fix:  "say in words what changed or what it is",
@@ -251,7 +268,7 @@ func ruleOf(name string) styleRule {
 func ruleLabel(name string) string { return ruleOf(name).label }
 
 func describeFinding(finding StyleFinding) string {
-	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, finding.Fix)
+	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, strings.TrimSuffix(finding.Fix, "."))
 	if len(finding.Examples) > 0 {
 		quoted := make([]string, len(finding.Examples))
 		for i, example := range finding.Examples {

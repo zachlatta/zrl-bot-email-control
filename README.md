@@ -110,7 +110,12 @@ base64 or by reference to an attachment already in the mailbox (`from_message_id
     in any case. A bot check named as got past ("solved the CAPTCHA") does not count. Its
     refusal says to hand that step to a claude/claude-opus-5-5 worker with the
     openai-computer-use skill, and to send again with `style_override` naming what that worker
-    tried only if it also failed. The error starts `Not sent:` and lists each finding with a
+    tried only if it also failed. Or a buried decision ask (`buried_decision`): prose that asks
+    for a one-word reply (such as `Reply "yes"`, `reply yes`, `reply "no"`, `answer yes or no`,
+    case-insensitive, straight or curly quotes) whose first such ask starts after the first 80
+    words of prose (reports that only carry Approve buttons are not affected). Its fix says to
+    put the decision first (recommendation, the one-word answer you need and the cost, in under
+    60 words; detail can follow). The error starts `Not sent:` and lists each finding with a
     count, up to three examples (for em dashes, the words around each one) and what to write
     instead. The agent rewrites and sends again.
   - **Warned**, sent unchanged, because these can be false positives: a likely commit hash
@@ -178,7 +183,7 @@ Clients, hashed codes and tokens, and the Google token are stored in `DATA_DIR/s
 | --- | --- | --- |
 | `MCP_SECRET` | required, 24 or more characters | Admin login and approval of MCP clients |
 | `ALLOWED_RECIPIENTS` | empty (sending disabled) | Comma-separated bare addresses the bot may send to |
-| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash, a Gmail message id or a bot-check handoff, warned for other findings (see MCP tools). Does not affect the allowlist |
+| `STYLE_CHECKED_RECIPIENTS` | empty (no style checks) | Comma-separated bare addresses (Zach's own) whose mail is style-checked: refused for an em dash, a Gmail message id, a bot-check handoff or a buried decision ask, warned for other findings (see MCP tools). Does not affect the allowlist |
 | `OWNER_ADDRESSES` | empty (disabled) | Comma-separated bare addresses belonging to the owner. When replying without an explicit `to` to a message from one of them, any other allowlisted owner address in the original `To` or `Cc` is added to the reply's `To`. Does not affect the allowlist |
 | `MAILBOX_ADDRESS` | `zrl-bot@hackclub.com` | The only Google account the server will use |
 | `PUBLIC_URL` | `http://<ADDR>` | Public origin; must be HTTPS unless loopback |

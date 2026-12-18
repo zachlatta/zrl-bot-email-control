@@ -537,6 +537,43 @@ func TestSendToolsRefuseCheckpointHandoff(t *testing.T) {
 	}
 }
 
+func TestSendToolsRefuseBuriedDecision(t *testing.T) {
+	session, fake := styleSession(t)
+	body := strings.Repeat("detail ", 300) + `Reply "yes" if you want me to proceed.`
+	refused := call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "Approval", "text": body})
+	if !refused.IsError || !strings.Contains(text(refused), "Put the decision first") || len(fake.Sent()) != 0 {
+		t.Fatalf("buried decision: error=%v %q, delivered %d", refused.IsError, text(refused), len(fake.Sent()))
+	}
+	var report mailbox.StyleReport
+	structured(t, call(t, session, "check_style", map[string]any{"to": []string{"zach@hackclub.com"}, "text": body}), &report)
+	if !report.WouldRefuse || len(report.Findings) != 1 || report.Findings[0].Rule != "buried_decision" {
+		t.Fatalf("check_style report = %#v", report)
+	}
+	var sent mailbox.SendResult
+	structured(t, call(t, session, "send_email", map[string]any{"to": []string{"zach@hackclub.com"}, "subject": "Approval", "text": body, "style_override": "full breakdown requested"}), &sent)
+	if len(sent.Warnings) != 1 || len(fake.Sent()) != 1 {
+		t.Fatalf("override: %#v, delivered %d", sent, len(fake.Sent()))
+	}
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if slices.Contains([]string{"send_email", "reply_to_message", "forward_message", "send_draft", "check_style"}, tool.Name) && !strings.Contains(tool.Description, "buried") {
+			t.Errorf("%s description does not mention the buried decision rule", tool.Name)
+		}
+		if tool.Name == "check_style" {
+			raw, _ := json.Marshal(tool.OutputSchema)
+			if !strings.Contains(string(raw), "buried_decision") {
+				t.Errorf("check_style output schema does not mention buried_decision: %s", raw)
+			}
+		}
+	}
+	if !strings.Contains(session.InitializeResult().Instructions, "buried") {
+		t.Error("instructions do not mention the buried decision rule")
+	}
+}
+
 // extractParts returns the text/plain and text/html parts of a raw RFC 5322 message.
 func extractParts(t *testing.T, raw []byte) (plain, htmlPart string) {
 	t.Helper()
