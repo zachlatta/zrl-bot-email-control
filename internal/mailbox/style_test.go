@@ -635,7 +635,7 @@ func TestCheckpointOverrideDoesNotBypassGate(t *testing.T) {
 	}
 }
 
-const buriedDecisionFix = "Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow."
+const buriedDecisionFix = "put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow"
 
 func fillerWords(n int) string {
 	words := make([]string, n)

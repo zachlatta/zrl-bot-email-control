@@ -171,7 +171,7 @@ var styleRules = []styleRule{
 		}},
 	{name: "buried_decision", label: "buried decision ask", blocks: true,
 		refusal: "Not sent: do not bury a decision ask deep in a long email to Zach. Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow. Only if this layout is genuinely needed, send again with style_override set to the reason.",
-		fix:     "Put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow.",
+		fix:     "put the decision first: recommendation, the one-word answer you need and the cost, in under 60 words; detail can follow",
 		find: func(text string) []string {
 			match := decisionAsk.FindStringIndex(text)
 			if match == nil || len(strings.Fields(text[:match[0]])) < maxDecisionLeadWords {
@@ -271,7 +271,7 @@ func ruleOf(name string) styleRule {
 func ruleLabel(name string) string { return ruleOf(name).label }
 
 func describeFinding(finding StyleFinding) string {
-	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, strings.TrimSuffix(finding.Fix, "."))
+	line := fmt.Sprintf("%s (%d): %s.", ruleLabel(finding.Rule), finding.Count, finding.Fix)
 	if len(finding.Examples) > 0 {
 		quoted := make([]string, len(finding.Examples))
 		for i, example := range finding.Examples {
